@@ -4,7 +4,7 @@
 
 在本地捕获、检查、修改 HTTP/HTTPS/WebSocket 流量。面向需要程序化控制（规则、脚本、断点）的开发者，以及通过原生 MCP 观察实时流量的 AI Agent — 而不只是 GUI 抓包工具。
 
-[![Website](https://img.shields.io/badge/website-relaycore.dev-00d4ff?style=flat-square)](https://relaycore.dev) [![crates.io](https://img.shields.io/crates/v/relay-core-runtime?style=flat-square)](https://crates.io/crates/relay-core-runtime) [![docs.rs](https://img.shields.io/docsrs/relay-core-runtime?style=flat-square)](https://docs.rs/relay-core-runtime) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![Website](https://img.shields.io/badge/website-relaycore.dev-00d4ff?style=flat-square)](https://relaycore.dev) [![crates.io](https://img.shields.io/crates/v/relay-core-runtime?style=flat-square)](https://crates.io/crates/relay-core-runtime) [![docs.rs](https://img.shields.io/docsrs/relay-core-runtime?style=flat-square)](https://docs.rs/relay-core-runtime) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE) [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/relaycraft/relay-core)
 
 [English](README.md) · [文档](https://relaycore.dev/docs/getting-started) · [Releases](https://github.com/relaycraft/relay-core/releases) · [RelayCraft Desktop](https://github.com/relaycraft/relaycraft)（Tauri）
 
