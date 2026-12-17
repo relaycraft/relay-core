@@ -25,9 +25,7 @@ export default function Toolbar() {
         />
       )}
 
-      <div class="flex-1" />
-
-      <span class="text-[12px] text-text-dim/50">
+      <span class="hidden min-[760px]:inline text-[12px] text-text-dim/50 ml-auto">
         <kbd class="px-1 py-0.5 rounded bg-subtle border border-border text-[12px]">Cmd+K</kbd> Commands
       </span>
     </div>

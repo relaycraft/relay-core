@@ -1,4 +1,4 @@
-import { For } from 'solid-js';
+import { For, onMount } from 'solid-js';
 import { store } from '@/lib/store';
 
 const shortcuts = [
@@ -31,20 +31,36 @@ const shortcuts = [
 ];
 
 export default function HelpOverlay() {
+  let dialog!: HTMLDialogElement;
+
+  onMount(() => {
+    dialog.showModal();
+  });
+
+  function close() {
+    store.setState('showHelp', false);
+  }
+
   return (
-    <div
-      class="fixed inset-0 z-50 flex items-center justify-center bg-scrim"
-      onClick={() => store.setState('showHelp', false)}
+    <dialog
+      ref={dialog}
+      class="relay-overlay relay-overlay-help"
+      aria-labelledby="help-title"
+      onClick={(e) => {
+        if (e.target === dialog) close();
+      }}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
     >
-      <div
-        class="w-[560px] max-h-[80vh] overflow-y-auto bg-surface border border-border p-4"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div class="max-h-[80vh] overflow-y-auto p-4">
         <div class="flex items-center justify-between mb-3">
-          <h2 class="text-accent font-bold text-sm">Keyboard Shortcuts</h2>
+          <h2 id="help-title" class="text-accent font-bold text-sm">Keyboard Shortcuts</h2>
           <button
+            type="button"
             class="text-text-dim hover:text-text text-xs"
-            onClick={() => store.setState('showHelp', false)}
+            onClick={close}
           >
             Esc to close
           </button>
@@ -57,7 +73,7 @@ export default function HelpOverlay() {
                 <For each={section.keys}>
                   {([key, desc]) => (
                     <div class="flex gap-3 text-xs">
-                      <kbd class="w-36 shrink-0 px-1 py-0.5 bg-subtle border border-border text-text-dim font-mono">
+                      <kbd class="w-36 max-w-[48%] shrink-0 px-1 py-0.5 bg-subtle border border-border text-text-dim font-mono whitespace-normal break-words">
                         {key}
                       </kbd>
                       <span class="text-text">{desc}</span>
@@ -69,6 +85,6 @@ export default function HelpOverlay() {
           )}
         </For>
       </div>
-    </div>
+    </dialog>
   );
 }

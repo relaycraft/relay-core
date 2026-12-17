@@ -6,10 +6,8 @@ import { formatDurationMs, formatFlowTime } from '@/lib/format';
 import { copyCurlForFlow, replayFlowById } from '@/lib/flowActions';
 import { isEditingTarget } from '@/lib/editing';
 import type { FlowSummary } from '@/types/api';
+import { ROW_HEIGHT, VISIBLE_BUFFER, visibleRowRange } from '@/lib/flowWindow';
 import FlowDetail from './FlowDetail';
-
-const ROW_HEIGHT = 32;
-const VISIBLE_BUFFER = 10;
 
 export default function FlowsView() {
   const [scrollTop, setScrollTop] = createSignal(0);
@@ -22,12 +20,19 @@ export default function FlowsView() {
 
   const visibleFlows = createMemo(() => {
     const items = filteredFlows();
-    const st = scrollTop();
-    const ch = containerHeight();
-    const start = Math.max(0, Math.floor(st / ROW_HEIGHT) - VISIBLE_BUFFER);
-    const end = Math.min(items.length, Math.ceil((st + ch) / ROW_HEIGHT) + VISIBLE_BUFFER);
-    const visible = items.slice(start, end);
-    return { items: visible, startIndex: start, total: items.length, totalHeight: items.length * ROW_HEIGHT };
+    const range = visibleRowRange(
+      items.length,
+      scrollTop(),
+      containerHeight(),
+      ROW_HEIGHT,
+      VISIBLE_BUFFER,
+    );
+    return {
+      items: items.slice(range.start, range.end),
+      startIndex: range.start,
+      total: items.length,
+      totalHeight: range.totalHeight,
+    };
   });
 
   function scrollToIndex(index: number) {
@@ -164,8 +169,8 @@ export default function FlowsView() {
   }
 
   return (
-    <div class="h-full flex">
-      <div class="w-[45%] min-w-[300px] flex flex-col border-r border-border">
+    <div class="h-full flex flex-col min-[760px]:flex-row">
+      <div class="h-[42%] min-h-0 min-[760px]:h-full min-[760px]:w-[45%] min-[760px]:min-w-[280px] flex flex-col border-b min-[760px]:border-b-0 min-[760px]:border-r border-border">
         <div
           ref={containerRef}
           class="flex-1 overflow-y-auto font-mono"

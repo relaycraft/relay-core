@@ -185,6 +185,39 @@ body {
   outline-offset: 2px;
 }
 
+/*
+ * Modal overlays.
+ *
+ * A fixed-width box (480px / 560px) plus a full-viewport scrim div overflowed any window narrower
+ * than that box, and the scrim was a separate element whose colour was easy to leave on the dark
+ * token. `<dialog>` plus `::backdrop` is one layer: the backdrop reads `--scrim` (translucent slate
+ * in the light theme, black in the dark one), the box cannot grow past the viewport, and Tab stays
+ * inside the dialog until it closes.
+ */
+dialog.relay-overlay {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  max-height: min(80vh, calc(100dvh - 2rem));
+}
+
+dialog.relay-overlay::backdrop {
+  background: var(--scrim);
+}
+
+dialog.relay-overlay-help {
+  width: min(560px, calc(100vw - 2rem));
+}
+
+dialog.relay-overlay-palette {
+  width: min(480px, calc(100vw - 2rem));
+  margin-top: 12vh;
+  margin-bottom: auto;
+  max-height: min(400px, calc(100dvh - 4rem));
+}
+
 /* Tighter offset inside text fields, where 2px of offset reads as a gap around the caret area. */
 input:focus-visible,
 textarea:focus-visible,
