@@ -59,13 +59,18 @@ impl Body for ThrottleBody {
             let due = started + Duration::from_micros(due_us);
             let now = Instant::now();
             if now < due {
-                let waker = cx.waker().clone();
                 let remaining = due - now;
-                tokio::spawn(async move {
-                    tokio::time::sleep(remaining).await;
-                    waker.wake();
-                });
-                return Poll::Pending;
+                // A few microseconds is not a rate limit: parking the poll and spawning a
+                // wake for it makes a full-speed body look pending. One millisecond is the
+                // smallest gap that is still a deliberate delay.
+                if remaining >= Duration::from_millis(1) {
+                    let waker = cx.waker().clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(remaining).await;
+                        waker.wake();
+                    });
+                    return Poll::Pending;
+                }
             }
         }
 
