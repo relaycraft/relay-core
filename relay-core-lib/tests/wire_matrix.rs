@@ -50,13 +50,13 @@
 //! | exchange lifecycle (`end_time`, close reason, drops) | **verified** | `wire_matrix_completed_flow_records_its_end_time`, `..._failed_flow_records_its_end_time`, `..._a_finished_exchange_reports_its_close_reason_once`, `..._dropped_exchange_is_not_reported_as_completed` |
 //! | WebSocket session end / failed handshake | **verified** | `wire_matrix_ws_session_end_reaches_consumers`, `wire_matrix_failed_ws_handshake_is_recorded` |
 //! | ingress/response HTTP version, client connection reuse | **verified** | `wire_matrix_forwarded_request_carries_the_client_version`, `..._response_version_matches_the_client_not_the_upstream`, `..._client_connection_is_reused_for_a_second_request` |
-//! | `SetRequestMethod` / `SetRequestUrl` | **untested** (same rebuild path as request headers) | – |
-//! | `MapLocal` / `MapRemote` (HTTP) / `Redirect` / `MockResponse` | **untested** | – |
-//! | `Delay` / `Throttle` / `RateLimit` | **untested** (`Throttle` has a wrapper-level timing test) | – |
+//! | `SetRequestMethod` / `SetRequestUrl` | **verified** | `relay-core-runtime/tests/wire_terminal_actions.rs` |
+//! | `MapLocal` / `MapRemote` (HTTP) / `Redirect` / `MockResponse` | **verified** | `relay-core-runtime/tests/wire_terminal_actions.rs` |
+//! | `Delay` / `Throttle` / `RateLimit` | **verified** | `relay-core-runtime/tests/wire_terminal_actions.rs` |
 //! | `ForwardPort` / `RedirectIp` | **untested** (embedded transparent-TCP path only) | – |
 //! | `SetTtl` | **no wire effect anywhere** (warn-only stub) | – |
 //! | `Tag` / `SetVariable` | Flow-metadata only by design | – |
-//! | `Inspect` | pauses the exchange for up to 60s; **no wire case** | – |
+//! | `Inspect` | **verified** (paused until `resolve_intercept`) | `relay-core-runtime/tests/wire_terminal_actions.rs` |
 //!
 //! Rows marked *untested* are the gap list for this file: an action may be `untested` and still
 //! work, but per roadmap §22 it may not be reported `Stable`.

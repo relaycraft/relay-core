@@ -1,3 +1,4 @@
+use relay_core_api::policy::ProxyPolicy;
 use relay_core_lib::rule::engine::RuleEngine;
 use relay_core_lib::rule::engine::state::{InMemoryRuleStateStore, RuleStateStore};
 use relay_core_lib::rule::{Rule, RuleGroup};
@@ -12,6 +13,9 @@ pub enum RuleStoreMessage {
     GetRules(oneshot::Sender<Vec<Rule>>),
     GetRuleGroups(oneshot::Sender<Vec<RuleGroup>>),
     GetRuleEngine(oneshot::Sender<Arc<RuleEngine>>),
+    /// The engine reads `sandbox_root` (and the body budget) from the policy it was built with.
+    /// A policy that only lives on `policy_tx` never reaches `MapLocal`.
+    SetPolicy(Box<ProxyPolicy>),
     ReportExecError,
     GetMetrics(oneshot::Sender<usize>), // exec_errors
 }
@@ -21,6 +25,9 @@ pub struct RuleStoreActor {
     rule_groups: Vec<RuleGroup>,
     rule_engine: Arc<RuleEngine>,
     state_store: Arc<dyn RuleStateStore>,
+    /// Last policy published by the host. `None` until `update_policy_from` runs, which is also
+    /// how an engine built before any policy edit keeps its previous behaviour.
+    policy: Option<Arc<ProxyPolicy>>,
     receiver: mpsc::Receiver<RuleStoreMessage>,
     store: Option<Store>,
     exec_errors: usize,
@@ -39,10 +46,20 @@ impl RuleStoreActor {
                 Some(state_store.clone()),
             )),
             state_store,
+            policy: None,
             receiver,
             store,
             exec_errors: 0,
         }
+    }
+
+    fn rebuild_engine(&mut self) {
+        self.rule_engine = Arc::new(RuleEngine::new(
+            self.rules.clone(),
+            self.rule_groups.clone(),
+            self.policy.clone(),
+            Some(self.state_store.clone()),
+        ));
     }
 
     pub async fn run(mut self) {
@@ -58,12 +75,7 @@ impl RuleStoreActor {
             }
             if !rules.is_empty() {
                 self.rules = rules;
-                self.rule_engine = Arc::new(RuleEngine::new(
-                    self.rules.clone(),
-                    self.rule_groups.clone(),
-                    None,
-                    Some(self.state_store.clone()),
-                ));
+                self.rebuild_engine();
                 tracing::info!("Loaded {} rules from storage", self.rules.len());
             }
         }
@@ -72,12 +84,7 @@ impl RuleStoreActor {
             match msg {
                 RuleStoreMessage::SetRules(rules) => {
                     self.rules = rules;
-                    self.rule_engine = Arc::new(RuleEngine::new(
-                        self.rules.clone(),
-                        self.rule_groups.clone(),
-                        None,
-                        Some(self.state_store.clone()),
-                    ));
+                    self.rebuild_engine();
 
                     if let Some(store) = &self.store {
                         let rules_to_save: Vec<(String, serde_json::Value)> = self
@@ -92,12 +99,11 @@ impl RuleStoreActor {
                 }
                 RuleStoreMessage::SetRuleGroups(groups) => {
                     self.rule_groups = groups;
-                    self.rule_engine = Arc::new(RuleEngine::new(
-                        self.rules.clone(),
-                        self.rule_groups.clone(),
-                        None,
-                        Some(self.state_store.clone()),
-                    ));
+                    self.rebuild_engine();
+                }
+                RuleStoreMessage::SetPolicy(policy) => {
+                    self.policy = Some(Arc::new(*policy));
+                    self.rebuild_engine();
                 }
                 RuleStoreMessage::GetRules(respond_to) => {
                     let _ = respond_to.send(self.rules.clone());

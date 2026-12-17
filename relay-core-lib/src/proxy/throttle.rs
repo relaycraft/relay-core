@@ -6,12 +6,17 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 /// Wraps a body stream with bandwidth throttling (bytes/sec).
-/// Inserts artificial delays between data frames to ensure
-/// throughput does not exceed the configured rate.
+///
+/// The clock starts at the first data byte. A frame is released only once the bytes it
+/// contains fit under the rate measured from that start, so a body that arrives as one
+/// frame is limited too. The frame stays held while we wait: polling the inner body again
+/// would drop the bytes already taken out of it.
 pub struct ThrottleBody {
     inner: HttpBody,
     bytes_per_sec: u64,
-    last_frame_at: Option<Instant>,
+    started_at: Option<Instant>,
+    sent: u64,
+    held: Option<Frame<Bytes>>,
 }
 
 impl ThrottleBody {
@@ -19,7 +24,9 @@ impl ThrottleBody {
         Self {
             inner,
             bytes_per_sec,
-            last_frame_at: None,
+            started_at: None,
+            sent: 0,
+            held: None,
         }
     }
 }
@@ -32,35 +39,41 @@ impl Body for ThrottleBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let frame = match Pin::new(&mut self.inner).poll_frame(cx) {
-            Poll::Ready(Some(Ok(frame))) => frame,
-            other => return other,
-        };
-
-        // Calculate per-frame delay based on data size
-        if let Some(data) = frame.data_ref() {
-            let bytes = data.len() as u64;
-            if bytes > 0 && self.bytes_per_sec > 0 {
-                let frame_dur = Duration::from_micros(bytes * 1_000_000 / self.bytes_per_sec);
-                let now = Instant::now();
-
-                if let Some(last) = self.last_frame_at {
-                    let elapsed = now.duration_since(last);
-                    if elapsed < frame_dur {
-                        let remaining = frame_dur - elapsed;
-                        // Since we can't .await in poll_frame, schedule a wake
-                        let waker = cx.waker().clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(remaining).await;
-                            waker.wake();
-                        });
-                        return Poll::Pending;
-                    }
-                }
-                self.last_frame_at = Some(now);
+        if self.held.is_none() {
+            match Pin::new(&mut self.inner).poll_frame(cx) {
+                Poll::Ready(Some(Ok(frame))) => self.held = Some(frame),
+                other => return other,
             }
         }
 
+        let bytes = self
+            .held
+            .as_ref()
+            .and_then(|frame| frame.data_ref())
+            .map(|data| data.len() as u64)
+            .unwrap_or(0);
+        if bytes > 0 && self.bytes_per_sec > 0 {
+            let started = *self.started_at.get_or_insert_with(Instant::now);
+            let due_us =
+                self.sent.saturating_add(bytes).saturating_mul(1_000_000) / self.bytes_per_sec;
+            let due = started + Duration::from_micros(due_us);
+            let now = Instant::now();
+            if now < due {
+                let waker = cx.waker().clone();
+                let remaining = due - now;
+                tokio::spawn(async move {
+                    tokio::time::sleep(remaining).await;
+                    waker.wake();
+                });
+                return Poll::Pending;
+            }
+        }
+
+        let frame = self
+            .held
+            .take()
+            .expect("a held frame is present after the wait");
+        self.sent = self.sent.saturating_add(bytes);
         Poll::Ready(Some(Ok(frame)))
     }
 

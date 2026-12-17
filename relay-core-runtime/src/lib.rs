@@ -1239,6 +1239,18 @@ impl CoreState {
         let effective_policy = policy.clone();
         self.policy_tx.send_replace(policy);
 
+        // MapLocal reads `sandbox_root` off the engine, not off `policy_tx`. Publishing here is
+        // what makes a policy edit reach the next rule execution. The engine is rebuilt from the
+        // rules it already holds, so the order of set_rules and update_policy does not matter.
+        if let Err(error) = self
+            .rule_store
+            .try_send(RuleStoreMessage::SetPolicy(Box::new(
+                effective_policy.clone(),
+            )))
+        {
+            error!("Failed to publish policy to the rule engine: {error}");
+        }
+
         // Retention travels with policy, so a host that can set policy can bound storage. Applying
         // it here (rather than behind a dedicated command) is what makes the bound reachable at all.
         self.apply_retention_from(&effective_policy.retention);
