@@ -43,3 +43,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 chrono = { workspace = true }
 url = { workspace = true }
 tempfile = "3.26.0"
+# Real WebSocket peers for the socket-level MockWebSocketMessage case.
+tokio-tungstenite = { version = "0.28.0" }
+futures-util = "0.3"

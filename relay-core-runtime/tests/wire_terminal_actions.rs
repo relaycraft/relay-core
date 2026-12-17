@@ -1,6 +1,6 @@
 //! Wire contracts for the request-header actions the matrix still listed as untested:
 //! `MockResponse`, `Redirect`, `MapLocal`, HTTP `MapRemote`, `Delay`, `Throttle`,
-//! `RateLimit`, `SetRequestMethod`, `SetRequestUrl`, and `Inspect`.
+//! `RateLimit`, `SetRequestMethod`, `SetRequestUrl`, `Inspect`, and `MockWebSocketMessage`.
 //!
 //! Each case is a real client socket, the real `RuleInterceptor`, and the engine
 //! `CoreState` actually builds. A Flow field that changes without showing up on one of
@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use relay_core_api::policy::ProxyPolicy;
-use relay_core_api::rule::{Action, BodySource, Filter, Rule, RuleStage, RuleTermination};
+use relay_core_api::rule::{
+    Action, BodySource, Filter, Rule, RuleStage, RuleTermination, WebSocketDirection,
+};
 use relay_core_lib::engine::TcpCaptureSource;
 use relay_core_lib::start_proxy;
 use relay_core_lib::tls::CertificateAuthority;
@@ -192,7 +194,7 @@ async fn start_proxy_with(rules: Vec<Rule>, policy: Option<ProxyPolicy>) -> (u16
     ));
 
     tokio::spawn(async move {
-        let _ = start_proxy(
+        if let Err(error) = start_proxy(
             source,
             flow_tx,
             interceptor,
@@ -202,9 +204,26 @@ async fn start_proxy_with(rules: Vec<Rule>, policy: Option<ProxyPolicy>) -> (u16
             None,
             None,
         )
-        .await;
+        .await
+        {
+            eprintln!("proxy on {proxy_port} exited: {error}");
+        }
     });
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // The accept loop is on another task. A connect that lands before it is scheduled
+    // is a refused connection, not a slow handshake.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if TcpStream::connect(format!("127.0.0.1:{proxy_port}"))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("proxy on {proxy_port} never accepted a connection");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     (proxy_port, state)
 }
 
@@ -561,4 +580,162 @@ async fn inspect_holds_the_exchange_until_it_is_resumed() {
         "resuming must forward the exchange, got:\n{response}"
     );
     assert_eq!(upstream.hits.load(Ordering::SeqCst), 1);
+}
+
+/// Upstream WebSocket peer. Resolves with the first text frame it actually receives.
+async fn spawn_ws_peer() -> (SocketAddr, tokio::sync::oneshot::Receiver<String>) {
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind ws peer");
+    let addr = listener.local_addr().expect("ws peer addr");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+            return;
+        };
+        use futures_util::StreamExt;
+        if let Some(Ok(msg)) = ws.next().await
+            && let Ok(text) = msg.to_text()
+        {
+            let _ = tx.send(text.to_string());
+        }
+    });
+
+    (addr, rx)
+}
+
+fn masked_text_frame(text: &str) -> Vec<u8> {
+    let mask = [0x01, 0x02, 0x03, 0x04];
+    let bytes = text.as_bytes();
+    let mut frame = vec![0x81, 0x80 | bytes.len() as u8];
+    frame.extend_from_slice(&mask);
+    for (index, byte) in bytes.iter().enumerate() {
+        frame.push(byte ^ mask[index % 4]);
+    }
+    frame
+}
+
+#[tokio::test]
+async fn mock_websocket_message_replaces_the_frame_on_the_socket() {
+    let (upstream_addr, upstream_rx) = spawn_ws_peer().await;
+    let (proxy_port, _state) = start_proxy_with(
+        vec![Rule {
+            id: "ws-mock".to_string(),
+            name: "ws-mock".to_string(),
+            active: true,
+            stage: RuleStage::WebSocketMessage,
+            priority: 0,
+            termination: RuleTermination::Stop,
+            filter: Filter::All,
+            actions: vec![Action::MockWebSocketMessage {
+                direction: WebSocketDirection::Outgoing,
+                message: "mocked".to_string(),
+            }],
+            constraints: None,
+        }],
+        None,
+    )
+    .await;
+
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{proxy_port}"))
+        .await
+        .expect("connect proxy");
+    let handshake = format!(
+        "GET http://{upstream_addr}/ws HTTP/1.1\r\n\
+         Host: {upstream_addr}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\
+         \r\n"
+    );
+    stream
+        .write_all(handshake.as_bytes())
+        .await
+        .expect("write handshake");
+    let mut buf = vec![0u8; 4096];
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+        .await
+        .expect("handshake timed out")
+        .expect("read handshake");
+    let response = String::from_utf8_lossy(&buf[..read]);
+    assert!(
+        response.starts_with("HTTP/1.1 101"),
+        "the session must upgrade before a frame can be mocked, got {response:?}"
+    );
+
+    stream
+        .write_all(&masked_text_frame("hello"))
+        .await
+        .expect("write client frame");
+
+    let seen = tokio::time::timeout(Duration::from_secs(5), upstream_rx)
+        .await
+        .expect("upstream saw no frame")
+        .expect("upstream dropped the frame");
+    assert_eq!(
+        seen, "mocked",
+        "the upstream socket must see the mocked frame, not the client's"
+    );
+}
+
+#[tokio::test]
+async fn drop_websocket_message_never_reaches_the_upstream_socket() {
+    let (upstream_addr, upstream_rx) = spawn_ws_peer().await;
+    let (proxy_port, _state) = start_proxy_with(
+        vec![Rule {
+            id: "ws-drop".to_string(),
+            name: "ws-drop".to_string(),
+            active: true,
+            stage: RuleStage::WebSocketMessage,
+            priority: 0,
+            termination: RuleTermination::Stop,
+            filter: Filter::All,
+            actions: vec![Action::DropWebSocketMessage],
+            constraints: None,
+        }],
+        None,
+    )
+    .await;
+
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{proxy_port}"))
+        .await
+        .expect("connect proxy");
+    let handshake = format!(
+        "GET http://{upstream_addr}/ws HTTP/1.1\r\n\
+         Host: {upstream_addr}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\
+         \r\n"
+    );
+    stream
+        .write_all(handshake.as_bytes())
+        .await
+        .expect("write handshake");
+    let mut buf = vec![0u8; 4096];
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+        .await
+        .expect("handshake timed out")
+        .expect("read handshake");
+    assert!(
+        String::from_utf8_lossy(&buf[..read]).starts_with("HTTP/1.1 101"),
+        "the session must upgrade so the dropped frame has a live tunnel"
+    );
+
+    stream
+        .write_all(&masked_text_frame("hello"))
+        .await
+        .expect("write client frame");
+
+    let forwarded = tokio::time::timeout(Duration::from_millis(400), upstream_rx).await;
+    assert!(
+        forwarded.is_err(),
+        "a dropped frame must not arrive on the upstream socket, got {forwarded:?}"
+    );
 }
