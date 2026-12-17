@@ -696,7 +696,10 @@ where
 
     // Send Request
     let upstream_start = std::time::Instant::now();
-    let target_host = forward_req.uri().host().unwrap_or("unknown").to_string();
+    let target_host = crate::proxy::outbound_client::host_without_brackets(
+        forward_req.uri().host().unwrap_or("unknown"),
+    )
+    .to_string();
     let target_port = forward_req.uri().port_u16().unwrap_or(
         if forward_req.uri().scheme_str() == Some("https") {
             443

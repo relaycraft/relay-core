@@ -42,7 +42,7 @@
 //! | `SetResponseBody` / `TransformResponseBody` | **verified** | `wire_matrix_response_body_replacement_reaches_client` |
 //! | `TransformResponseBody` under `Content-Encoding` | **verified** (gzip / br / zstd) | `wire_matrix_{gzip,brotli,zstd}_response_rewrite_stays_decodable` |
 //! | `TransformRequestBody` under `Content-Encoding` | **verified** (plaintext + header dropped) | `wire_matrix_compressed_request_rewrite_is_sent_as_plaintext_without_a_false_header` |
-//! | `MockWebSocketMessage` | **interceptor-level only** — the frame is replaced, but no socket assertion exists | `relay-core-runtime/tests/actor_tests.rs` |
+//! | `MockWebSocketMessage` / `DropWebSocketMessage` | **verified** | `relay-core-runtime/tests/wire_terminal_actions.rs` |
 //! | `MapRemote` (WebSocket handshake) | **verified** | `wire_matrix_ws_handshake_target_rewrite_is_honoured` |
 //! | rule matching on a retained body (request / response) | **verified** | `wire_matrix_body_stage_rule_matches_on_the_body`, `wire_matrix_response_body_rule_matches_on_the_body` |
 //! | rule matching through `Content-Encoding` | **verified** | `wire_matrix_body_filter_matches_through_content_encoding`, `..._verdict_is_matched_not_missed_on_gzip` |
@@ -53,8 +53,8 @@
 //! | `SetRequestMethod` / `SetRequestUrl` | **verified** | `relay-core-runtime/tests/wire_terminal_actions.rs` |
 //! | `MapLocal` / `MapRemote` (HTTP) / `Redirect` / `MockResponse` | **verified** | `relay-core-runtime/tests/wire_terminal_actions.rs` |
 //! | `Delay` / `Throttle` / `RateLimit` | **verified** | `relay-core-runtime/tests/wire_terminal_actions.rs` |
-//! | `ForwardPort` / `RedirectIp` | **untested** (embedded transparent-TCP path only) | – |
-//! | `SetTtl` | **no wire effect anywhere** (warn-only stub) | – |
+//! | `ForwardPort` / `RedirectIp` | **verified** | `relay-core-lib/tests/connect_override.rs` |
+//! | `SetTtl` | **verified** (dial target unchanged; socket TTL is not applied) | `relay-core-lib/tests/connect_override.rs` |
 //! | `Tag` / `SetVariable` | Flow-metadata only by design | – |
 //! | `Inspect` | **verified** (paused until `resolve_intercept`) | `relay-core-runtime/tests/wire_terminal_actions.rs` |
 //!

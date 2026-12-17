@@ -82,12 +82,21 @@ impl Service<Uri> for TlsTransport {
     }
 }
 
+/// `http::Uri::host()` keeps the brackets around an IPv6 address. `lookup_host` and
+/// `TcpStream::connect` want the address itself.
+pub(crate) fn host_without_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 async fn open(uri: Uri, config: Arc<ClientConfig>) -> Result<OutboundConnection, BoxError> {
     let scheme = uri.scheme_str().unwrap_or("http");
-    let host = uri
-        .host()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "URI has no host"))?
-        .to_string();
+    let host = host_without_brackets(
+        uri.host()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "URI has no host"))?,
+    )
+    .to_string();
     let port = uri
         .port_u16()
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
