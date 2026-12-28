@@ -411,7 +411,21 @@ impl Default for DenoScriptEngine {
     }
 }
 
+fn ensure_v8_platform() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        // RelayCore embeds V8 isolates on dedicated worker threads (not the process main thread)
+        // and runs multi-threaded tests. On Linux x86_64 CPUs with Intel/AMD PKU (`ospke`),
+        // V8's default thread-isolated platform faults with `SEGV_PKUERR` when initialized off
+        // the main thread. Using the unprotected platform avoids the PKU crash while preserving
+        // all other V8 behavior.
+        let platform = deno_core::v8::new_unprotected_default_platform(0, false).make_shared();
+        JsRuntime::init_platform(Some(platform));
+    });
+}
+
 fn build_js_runtime(env_allow: HashSet<String>, fetch_config: ScriptFetchConfig) -> JsRuntime {
+    ensure_v8_platform();
     let ext = Extension {
         name: "relay_core",
         ops: std::borrow::Cow::Borrowed(&[
@@ -679,6 +693,7 @@ impl DenoScriptEngine {
         fetch_config: ScriptFetchConfig,
         hook_timeout: Duration,
     ) -> Self {
+        ensure_v8_platform();
         let (tx, mut rx) = mpsc::channel(32);
 
         let handle = thread::spawn(move || {
