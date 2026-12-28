@@ -180,18 +180,18 @@ async fn send(proxy_port: u16, target: SocketAddr) -> String {
         .await
         .expect("connect proxy");
     let request = format!(
-        "POST http://{target}/probe HTTP/1.1\r\nHost: {target}\r\nContent-Length: 4\r\n\r\nping"
+        "POST http://{target}/probe HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\nContent-Length: 4\r\n\r\nping"
     );
     stream
         .write_all(request.as_bytes())
         .await
         .expect("write request");
-    let mut buf = vec![0u8; 4096];
-    let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut buf))
         .await
         .expect("response timed out")
         .expect("read response");
-    String::from_utf8_lossy(&buf[..n]).to_string()
+    String::from_utf8_lossy(&buf).to_string()
 }
 
 #[tokio::test]
