@@ -428,14 +428,7 @@ RelayCore 已有 header/body 分阶段 interceptor、TapBody、规则和脚本�
   两条路的职责：实时推 `FlowUpdate::SseEvent`（流可能永不结束，等 body 就等于什么都看不到），
   记录供回看（由 `report_once` 送出的**累计前缀**在 runtime 侧用同一个解析器解析，只有一份实现）
 - ✅ SSE event **按序回放**（2026-11-01）：`GET /api/v1/flows/{id}/events` 按记录顺序重放，支持 `Last-Event-ID` 续播；持久化即 `HttpResponse.sse_events`（上限 500）
-- event 级规则和脚本
-- 重连/Last-Event-ID 辅助分析
-- SSE mock/replay server
-- Web UI 详情面板展示事件（目前只在流里推送，UI 的 Messages 面板仍只画 WebSocket）
-
-#### 可演进（E）
-
-- SSE event 持久化与按序回放
+- ✅ Web UI 详情面板展示事件（Messages 面板优先展示已记录事件，流打开时叠加实时推送）
 - event 级规则和脚本
 - 重连/Last-Event-ID 辅助分析
 - SSE mock/replay server
