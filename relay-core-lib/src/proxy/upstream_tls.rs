@@ -104,14 +104,15 @@ pub fn validate(policy: &UpstreamTlsPolicy) -> Result<(), String> {
 }
 
 fn load_custom_ca(path: &std::path::Path) -> Result<RootCertStore, String> {
+    use rustls::pki_types::pem::PemObject;
+
     let pem = std::fs::read(path).map_err(|e| {
         format!(
             "could not read the custom CA bundle {}: {e}",
             path.display()
         )
     })?;
-    let mut reader = std::io::Cursor::new(pem);
-    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut reader)
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&pem)
         .collect::<Result<_, _>>()
         .map_err(|e| format!("{} is not a PEM certificate bundle: {e}", path.display()))?;
     if certs.is_empty() {

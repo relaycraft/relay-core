@@ -413,9 +413,11 @@ fn macos_remove_relaycraft_ca_from_system_keychain() -> Result<usize> {
 
 #[cfg(target_os = "macos")]
 fn get_file_sha1(path: &std::path::Path) -> Result<String> {
-    let pem_content = std::fs::read_to_string(path)?;
-    let mut reader = std::io::BufReader::new(std::io::Cursor::new(pem_content.as_bytes()));
-    let cert_der = rustls_pemfile::certs(&mut reader)
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+
+    let pem_content = std::fs::read(path)?;
+    let cert_der = CertificateDer::pem_slice_iter(&pem_content)
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .next()

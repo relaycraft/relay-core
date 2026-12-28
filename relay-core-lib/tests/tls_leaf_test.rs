@@ -16,9 +16,11 @@ fn init_crypto() {
 }
 
 fn client_config(ca_pem: &str) -> ClientConfig {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+
     let mut roots = RootCertStore::empty();
-    let mut reader = std::io::Cursor::new(ca_pem.as_bytes());
-    for cert in rustls_pemfile::certs(&mut reader) {
+    for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
         roots
             .add(cert.expect("CA PEM certificate"))
             .expect("add root");
