@@ -20,7 +20,7 @@ use relay_core_lib::interceptor::{
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 use tokio::sync::RwLock;
 
@@ -138,7 +138,8 @@ impl ScriptMetrics {
 }
 
 pub struct ScriptInterceptor {
-    engines: Vec<RwLock<Box<dyn ScriptEngineTrait>>>,
+    engines: Vec<RwLock<Option<Box<dyn ScriptEngineTrait>>>>,
+    has_script: AtomicBool,
     pub metrics: ScriptMetrics,
     env_allow: RwLock<HashSet<String>>,
     fetch_config: RwLock<deno_engine::ScriptFetchConfig>,
@@ -161,17 +162,15 @@ impl ScriptInterceptor {
             .map(|n| n.get())
             .unwrap_or(4);
         let mut engines = Vec::with_capacity(pool_size);
-
+        // V8 isolates are created lazily on `load_script`: hosts that never load a script
+        // pay neither V8 startup/RSS cost nor background thread teardown races.
         for _ in 0..pool_size {
-            let engine: Box<dyn ScriptEngineTrait> = Box::new(DenoScriptEngine::new_with_fetch(
-                env_allow.clone(),
-                fetch_config.clone(),
-            ));
-            engines.push(RwLock::new(engine));
+            engines.push(RwLock::new(None));
         }
 
         Ok(Self {
             engines,
+            has_script: AtomicBool::new(false),
             metrics: ScriptMetrics::default(),
             env_allow: RwLock::new(env_allow),
             fetch_config: RwLock::new(fetch_config),
@@ -228,9 +227,10 @@ impl ScriptInterceptor {
         for engine_lock in &self.engines {
             if let Some(new_engine) = new_engines_iter.next() {
                 let mut guard = engine_lock.write().await;
-                *guard = new_engine;
+                *guard = Some(new_engine);
             }
         }
+        self.has_script.store(true, Ordering::Release);
 
         Ok(())
     }
@@ -258,10 +258,16 @@ fn script_error_tags(flow: &Flow) -> usize {
 #[async_trait]
 impl Interceptor for ScriptInterceptor {
     async fn on_request_headers(&self, flow: &mut Flow) -> InterceptionResult {
+        if !self.has_script.load(Ordering::Acquire) {
+            return InterceptionResult::Continue;
+        }
         let start = Instant::now();
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return InterceptionResult::Continue;
+        };
 
         let result = match engine.on_request_headers(flow).await {
             Ok(Some(modified_flow)) => {
@@ -308,10 +314,16 @@ impl Interceptor for ScriptInterceptor {
     }
 
     async fn on_request(&self, flow: &mut Flow, body: HttpBody) -> Result<RequestAction, BoxError> {
+        if !self.has_script.load(Ordering::Acquire) {
+            return Ok(RequestAction::Continue(body));
+        }
         let start = Instant::now();
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return Ok(RequestAction::Continue(body));
+        };
 
         let errors_before = script_error_tags(flow);
         match engine.on_request(flow, body).await {
@@ -340,10 +352,16 @@ impl Interceptor for ScriptInterceptor {
     }
 
     async fn on_response_headers(&self, flow: &mut Flow) -> InterceptionResult {
+        if !self.has_script.load(Ordering::Acquire) {
+            return InterceptionResult::Continue;
+        }
         let start = Instant::now();
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return InterceptionResult::Continue;
+        };
 
         let result = match engine.on_response_headers(flow).await {
             Ok(Some(modified_flow)) => {
@@ -381,10 +399,16 @@ impl Interceptor for ScriptInterceptor {
         flow: &mut Flow,
         body: HttpBody,
     ) -> Result<ResponseAction, BoxError> {
+        if !self.has_script.load(Ordering::Acquire) {
+            return Ok(ResponseAction::Continue(body));
+        }
         let start = Instant::now();
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return Ok(ResponseAction::Continue(body));
+        };
 
         let errors_before = script_error_tags(flow);
         match engine.on_response(flow, body).await {
@@ -417,10 +441,16 @@ impl Interceptor for ScriptInterceptor {
         flow: &mut Flow,
         mut message: WebSocketMessage,
     ) -> Result<WebSocketMessageAction, BoxError> {
+        if !self.has_script.load(Ordering::Acquire) {
+            return Ok(WebSocketMessageAction::Continue(message));
+        }
         let start = Instant::now();
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return Ok(WebSocketMessageAction::Continue(message));
+        };
 
         match engine.on_websocket_message(flow, &mut message).await {
             Ok(action) => {
@@ -448,9 +478,15 @@ impl Interceptor for ScriptInterceptor {
         &self,
         conn: &relay_core_lib::interceptor::ConnectionInfo,
     ) -> relay_core_lib::interceptor::ConnectAction {
+        if !self.has_script.load(Ordering::Acquire) {
+            return relay_core_lib::interceptor::ConnectAction::Allow;
+        }
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return relay_core_lib::interceptor::ConnectAction::Allow;
+        };
 
         match engine.on_connect(conn).await {
             Ok(action) => action,
@@ -466,9 +502,15 @@ impl Interceptor for ScriptInterceptor {
         conn: &relay_core_lib::interceptor::ConnectionInfo,
         stats: &relay_core_lib::interceptor::ConnectionStats,
     ) {
+        if !self.has_script.load(Ordering::Acquire) {
+            return;
+        }
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return;
+        };
 
         if let Err(e) = engine.on_disconnect(conn, stats).await {
             tracing::warn!("onDisconnect script error: {}", e);
@@ -476,9 +518,15 @@ impl Interceptor for ScriptInterceptor {
     }
 
     async fn on_websocket_start(&self, flow: &mut Flow) {
+        if !self.has_script.load(Ordering::Acquire) {
+            return;
+        }
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return;
+        };
 
         if let Err(e) = engine.on_websocket_start(flow).await {
             tracing::warn!("onWebSocketStart script error: {}", e);
@@ -486,9 +534,15 @@ impl Interceptor for ScriptInterceptor {
     }
 
     async fn on_websocket_end(&self, flow: &mut Flow, close_code: u16, close_reason: &str) {
+        if !self.has_script.load(Ordering::Acquire) {
+            return;
+        }
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return;
+        };
 
         if let Err(e) = engine
             .on_websocket_end(flow, close_code, close_reason)
@@ -499,9 +553,15 @@ impl Interceptor for ScriptInterceptor {
     }
 
     async fn on_websocket_error(&self, flow: &mut Flow, error: &str) {
+        if !self.has_script.load(Ordering::Acquire) {
+            return;
+        }
         let index = self.get_engine_index();
         let engine_lock = &self.engines[index];
-        let engine = engine_lock.read().await;
+        let engine_guard = engine_lock.read().await;
+        let Some(engine) = engine_guard.as_ref() else {
+            return;
+        };
 
         if let Err(e) = engine.on_websocket_error(flow, error).await {
             tracing::warn!("onWebSocketError script error: {}", e);
@@ -1042,5 +1102,27 @@ mod tests {
             .on_websocket_error(&mut flow, "peer reset")
             .await;
         assert!(flow.tags.iter().any(|t| t == "ws-life:error"));
+    }
+
+    #[tokio::test]
+    async fn unloaded_interceptor_starts_without_engines_and_passes_through() {
+        let interceptor = ScriptInterceptor::new().await.unwrap();
+        assert!(!interceptor.has_script.load(Ordering::Acquire));
+        for slot in &interceptor.engines {
+            assert!(
+                slot.read().await.is_none(),
+                "no V8 isolate should be spawned before load_script"
+            );
+        }
+
+        let mut flow = create_test_flow();
+        assert!(matches!(
+            interceptor.on_request_headers(&mut flow).await,
+            InterceptionResult::Continue
+        ));
+        assert!(matches!(
+            interceptor.on_connect(&sample_connection_info()).await,
+            ConnectAction::Allow
+        ));
     }
 }

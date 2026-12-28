@@ -383,9 +383,26 @@ enum DenoCommand {
     OnWebSocketError(Flow, String, oneshot::Sender<Result<Option<Flow>, String>>),
 }
 
+struct DenoWorkerGuard {
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for DenoWorkerGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take()
+            && handle.thread().id() != thread::current().id()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DenoScriptEngine {
+    // Field drop order is declaration order: `tx` must drop before `_worker` so the
+    // isolate thread observes channel closure and disposes V8 before `join` waits on it.
     tx: mpsc::Sender<DenoCommand>,
+    _worker: std::sync::Arc<DenoWorkerGuard>,
 }
 
 impl Default for DenoScriptEngine {
@@ -664,7 +681,7 @@ impl DenoScriptEngine {
     ) -> Self {
         let (tx, mut rx) = mpsc::channel(32);
 
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -772,7 +789,12 @@ impl DenoScriptEngine {
             });
         });
 
-        Self { tx }
+        Self {
+            tx,
+            _worker: std::sync::Arc::new(DenoWorkerGuard {
+                handle: Some(handle),
+            }),
+        }
     }
 
     // ── S2: onError dispatch ─────────────────────────────────
