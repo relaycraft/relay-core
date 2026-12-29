@@ -55,6 +55,10 @@ pub fn start_listener_schema() -> Tool {
                     "mode": { "type": "string", "enum": ["forward", "reverse"], "description": "Listener mode; defaults to 'reverse' when `upstream` is given, otherwise 'forward'" },
                     "upstream": { "type": "string", "description": "Fixed HTTP/HTTPS upstream URL for reverse proxy mode (e.g. 'http://127.0.0.1:3000')" },
                     "preserve_host": { "type": "boolean", "description": "Reverse mode only: keep the client's original Host header instead of rewriting to the upstream authority (default false)" },
+                    "tls": { "type": "boolean", "description": "Reverse mode only: terminate inbound HTTPS TLS using the daemon CA (or custom tls_cert/tls_key)" },
+                    "tls_domain": { "type": "string", "description": "Reverse mode with tls=true: domain or IP for the auto-CA server certificate (default 'localhost')" },
+                    "tls_cert": { "type": "string", "description": "Reverse mode only: custom server certificate chain PEM path (requires tls_key)" },
+                    "tls_key": { "type": "string", "description": "Reverse mode only: custom server private key PEM path (requires tls_cert)" },
                     "ca_cert": { "type": "string", "description": "Optional override path to CA certificate PEM" },
                     "ca_key": { "type": "string", "description": "Optional override path to CA private key PEM" }
                 }
@@ -119,6 +123,24 @@ pub async fn start_listener(
         .get("preserve_host")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let tls_cert = args
+        .get("tls_cert")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let tls_key = args
+        .get("tls_key")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let tls = args
+        .get("tls")
+        .and_then(Value::as_bool)
+        .unwrap_or(tls_cert.is_some() || tls_key.is_some());
+    let tls_domain = args
+        .get("tls_domain")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let mode_str = args.get("mode").and_then(Value::as_str);
     let mode = match (mode_str, upstream) {
@@ -126,6 +148,10 @@ pub async fn start_listener(
         (Some("reverse"), Some(upstream)) | (None, Some(upstream)) => ListenerMode::Reverse {
             upstream,
             preserve_host,
+            tls,
+            tls_domain,
+            tls_cert,
+            tls_key,
         },
         (Some("reverse"), None) => {
             return Err(ToolError::invalid_arg(

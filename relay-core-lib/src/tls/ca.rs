@@ -390,6 +390,80 @@ impl CertificateAuthority {
             })
     }
 
+    /// Generate a CA-signed `ServerConfig` for an inbound HTTPS reverse proxy listener.
+    ///
+    /// Supports both DNS hostnames and IP literals; when `domain` is `"localhost"`, includes
+    /// `localhost`, `127.0.0.1`, and `::1` SANs so local clients verify regardless of host form.
+    pub async fn gen_reverse_server_config(
+        &self,
+        domain: &str,
+    ) -> crate::error::Result<Arc<ServerConfig>> {
+        let trimmed = domain.trim();
+        let cn = if trimmed.is_empty() {
+            "localhost"
+        } else {
+            trimmed
+        };
+        let key_pair = KeyPair::generate().map_err(|e| {
+            crate::error::RelayError::Proxy(format!(
+                "failed to generate key pair for reverse TLS domain '{cn}': {e}"
+            ))
+        })?;
+
+        let mut params = CertificateParams::default();
+        params.distinguished_name.push(DnType::CommonName, cn);
+        if let Ok(ip) = cn.parse::<std::net::IpAddr>() {
+            params.subject_alt_names = vec![SanType::IpAddress(ip)];
+        } else {
+            let mut sans = vec![SanType::DnsName(Ia5String::try_from(cn).map_err(|e| {
+                crate::error::RelayError::Proxy(format!(
+                    "failed to encode reverse TLS SAN '{cn}': {e}"
+                ))
+            })?)];
+            if cn.eq_ignore_ascii_case("localhost") {
+                sans.push(SanType::IpAddress(std::net::IpAddr::V4(
+                    std::net::Ipv4Addr::LOCALHOST,
+                )));
+                sans.push(SanType::IpAddress(std::net::IpAddr::V6(
+                    std::net::Ipv6Addr::LOCALHOST,
+                )));
+            }
+            params.subject_alt_names = sans;
+        }
+        params.not_before = OffsetDateTime::now_utc();
+        params.not_after =
+            OffsetDateTime::now_utc() + Duration::days(Self::LEAF_CERT_VALIDITY_DAYS);
+
+        let cert = params
+            .signed_by(&key_pair, &self.ca_cert, &self.ca_key_pair)
+            .map_err(|e| {
+                crate::error::RelayError::Proxy(format!(
+                    "failed to sign reverse TLS certificate for '{cn}': {e}"
+                ))
+            })?;
+
+        let mut server_config =
+            ServerConfig::builder_with_provider(crate::tls::default_crypto_provider())
+                .with_safe_default_protocol_versions()
+                .map_err(|e| {
+                    crate::error::RelayError::Proxy(format!(
+                        "failed to configure reverse TLS protocol versions: {e}"
+                    ))
+                })?
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.der().clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pair.serialize_der())),
+                )
+                .map_err(|e| {
+                    crate::error::RelayError::Proxy(format!(
+                        "failed to build rustls ServerConfig for reverse TLS '{cn}': {e}"
+                    ))
+                })?;
+        server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Ok(Arc::new(server_config))
+    }
+
     pub fn get_ca_cert_pem(&self) -> String {
         self.ca_cert.pem()
     }

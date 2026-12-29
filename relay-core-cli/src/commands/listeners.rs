@@ -28,11 +28,14 @@ pub async fn execute(action: ListenersAction) -> Result<()> {
                         ListenerMode::Reverse {
                             upstream,
                             preserve_host,
+                            tls,
+                            ..
                         } => {
+                            let scheme = if *tls { "https-reverse" } else { "reverse" };
                             if *preserve_host {
-                                format!("reverse -> {upstream} (preserve-host)")
+                                format!("{scheme} -> {upstream} (preserve-host)")
                             } else {
-                                format!("reverse -> {upstream}")
+                                format!("{scheme} -> {upstream}")
                             }
                         }
                     };
@@ -48,6 +51,10 @@ pub async fn execute(action: ListenersAction) -> Result<()> {
             port,
             reverse,
             preserve_host,
+            tls,
+            tls_domain,
+            tls_cert,
+            tls_key,
             ca_cert,
             ca_key,
             api_url,
@@ -57,6 +64,10 @@ pub async fn execute(action: ListenersAction) -> Result<()> {
                 Some(upstream) => ListenerMode::Reverse {
                     upstream,
                     preserve_host,
+                    tls: tls || tls_cert.is_some() || tls_key.is_some(),
+                    tls_domain,
+                    tls_cert,
+                    tls_key,
                 },
                 None => ListenerMode::Forward,
             };

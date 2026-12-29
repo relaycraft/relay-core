@@ -8,7 +8,7 @@
 use crate::CoreState;
 use crate::paths::CaPaths;
 use async_trait::async_trait;
-use relay_core_lib::{ProxyMode, ReverseProxyConfig};
+use relay_core_lib::{InboundTlsConfig, ProxyMode, ReverseProxyConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,6 +25,18 @@ pub enum ListenerMode {
         upstream: String,
         #[serde(default)]
         preserve_host: bool,
+        /// Enable HTTPS inbound TLS termination on this reverse listener (default: false).
+        #[serde(default)]
+        tls: bool,
+        /// Domain/IP for auto-CA certificate when `tls` is true and no custom PEM is given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls_domain: Option<String>,
+        /// Optional path to a PEM certificate chain for inbound TLS (requires `tls_key`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls_cert: Option<PathBuf>,
+        /// Optional path to a PEM private key for inbound TLS (requires `tls_cert`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls_key: Option<PathBuf>,
     },
 }
 
@@ -36,10 +48,41 @@ impl ListenerMode {
             ListenerMode::Reverse {
                 upstream,
                 preserve_host,
+                tls,
+                tls_domain,
+                tls_cert,
+                tls_key,
             } => {
                 let parsed = Url::parse(upstream)
                     .map_err(|e| format!("invalid reverse upstream URL '{upstream}': {e}"))?;
-                let cfg = ReverseProxyConfig::new(parsed)?.with_preserve_host(*preserve_host);
+                let mut cfg = ReverseProxyConfig::new(parsed)?.with_preserve_host(*preserve_host);
+                match (tls_cert, tls_key) {
+                    (Some(cert_path), Some(key_path)) => {
+                        // Validate PEM readability and key/cert match synchronously before bind.
+                        relay_core_lib::proxy::reverse::load_custom_pem_server_config(
+                            cert_path, key_path,
+                        )?;
+                        cfg = cfg.with_inbound_tls(InboundTlsConfig::CustomPem {
+                            cert_path: cert_path.clone(),
+                            key_path: key_path.clone(),
+                        });
+                    }
+                    (Some(_), None) | (None, Some(_)) => {
+                        return Err(
+                            "reverse TLS custom PEM requires both tls_cert and tls_key".to_string()
+                        );
+                    }
+                    (None, None) if *tls => {
+                        let domain = tls_domain
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("localhost")
+                            .to_string();
+                        cfg = cfg.with_inbound_tls(InboundTlsConfig::AutoCa { domain });
+                    }
+                    (None, None) => {}
+                }
                 Ok(ProxyMode::Reverse(cfg))
             }
         }

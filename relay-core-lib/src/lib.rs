@@ -23,7 +23,10 @@ pub use intercept::types as interceptor;
 
 // Re-export start_proxy for convenience
 pub use intercept::types::{InterceptionResult, Interceptor, NoOpInterceptor};
-pub use proxy::{ProxyMode, REVERSE_TAG, ReverseProxyConfig, start_proxy, start_proxy_with_mode};
+pub use proxy::{
+    InboundTlsConfig, ProxyMode, REVERSE_TAG, ReverseProxyConfig, start_proxy,
+    start_proxy_with_mode,
+};
 
 pub fn init() {
     // tracing::info!("Relay Core Lib Initialized");

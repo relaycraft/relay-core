@@ -193,6 +193,20 @@ where
     // upstream blip is amplified, so they are configuration rather than constants.
     let circuit_breaker = Arc::new(CircuitBreaker::from_policy(&startup_policy.circuit_breaker));
 
+    // When configured as an HTTPS inbound reverse proxy, build and validate the TlsAcceptor
+    // before entering the accept loop so bad certificates fail fast at listener startup.
+    let inbound_tls_acceptor = match reverse_config
+        .as_ref()
+        .and_then(|cfg| cfg.inbound_tls.as_ref())
+    {
+        Some(tls_cfg) => Some(
+            crate::proxy::reverse::build_inbound_tls_acceptor(tls_cfg, &ca)
+                .await
+                .map_err(crate::error::RelayError::Proxy)?,
+        ),
+        None => None,
+    };
+
     let mut shutdown_rx = shutdown_rx;
 
     loop {
@@ -328,7 +342,6 @@ where
 
         let target_addr = connect_target;
 
-        let io = TokioIo::new(stream);
         let on_flow = on_flow.clone();
         let ca = ca.clone();
         let connector_rx = connector_rx.clone();
@@ -338,6 +351,7 @@ where
 
         let circuit_breaker = circuit_breaker.clone();
         let reverse_config = reverse_config.clone();
+        let inbound_tls_acceptor = inbound_tls_acceptor.clone();
 
         let engine_index = CONN_COUNTER.fetch_add(1, Ordering::Relaxed);
 
@@ -346,44 +360,125 @@ where
         let conn_meter = crate::metrics::ConnectionMeter::new();
         tokio::task::spawn(ENGINE_INDEX.scope(engine_index, async move {
             let conn_start = Instant::now();
-            // Both protocols on the plaintext listener, detected from the connection preface. An
-            // H2 client that speaks plaintext (h2c, "prior knowledge") is how gRPC is used inside a
-            // network that does not terminate TLS; serving only HTTP/1.1 meant those requests were
-            // parsed as HTTP/1.1 or rejected outright, so they could not be captured at all.
-            // H1 clients are unaffected: `auto` only chooses H2 when it sees the H2 preface.
-            let mut builder =
-                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
-                    .http1_only();
-            builder
-                .http1()
-                .timer(hyper_util::rt::TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(10))
-                .preserve_header_case(true)
-                .title_case_headers(true);
             let origin = ExchangeOrigin::new(conn_id);
             let flows = origin.flows.clone();
-            let result = builder
-                .serve_connection_with_upgrades(
-                    io,
-                    service_fn(move |req| {
-                        let connector = connector_rx.borrow().clone();
-                        handle_request(
-                            req,
-                            client_addr,
-                            origin.clone(),
-                            on_flow.clone(),
-                            ca.clone(),
-                            connector,
-                            interceptor.clone(),
-                            target_addr,
-                            policy.clone(),
-                            loop_detector.clone(),
-                            circuit_breaker.clone(),
-                            reverse_config.clone(),
-                        )
-                    }),
+            let result = if let Some(acceptor) = inbound_tls_acceptor {
+                match acceptor.accept(stream).await {
+                    Ok(tls_stream) => {
+                        let handshake = {
+                            let (_, conn) = tls_stream.get_ref();
+                            crate::proxy::tls::TlsHandshake {
+                                sni: conn.server_name().map(str::to_string),
+                                alpn: conn
+                                    .alpn_protocol()
+                                    .map(|p| String::from_utf8_lossy(p).into_owned()),
+                                version: conn.protocol_version().map(|v| match v {
+                                    rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2".to_string(),
+                                    rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3".to_string(),
+                                    other => format!("{other:?}"),
+                                }),
+                            }
+                        };
+                        let mut builder = hyper_util::server::conn::auto::Builder::new(
+                            hyper_util::rt::TokioExecutor::new(),
+                        );
+                        builder
+                            .http1()
+                            .timer(hyper_util::rt::TokioTimer::new())
+                            .header_read_timeout(Duration::from_secs(10))
+                            .preserve_header_case(true)
+                            .title_case_headers(true);
+                        builder
+                            .serve_connection_with_upgrades(
+                                TokioIo::new(tls_stream),
+                                service_fn(move |req| {
+                                    let connector = connector_rx.borrow().clone();
+                                    let origin = origin.clone();
+                                    let on_flow = on_flow.clone();
+                                    let interceptor = interceptor.clone();
+                                    let policy = policy.clone();
+                                    let loop_detector = loop_detector.clone();
+                                    let circuit_breaker = circuit_breaker.clone();
+                                    let reverse_config = reverse_config.clone();
+                                    let handshake = handshake.clone();
+                                    async move {
+                                        if req.method() == hyper::Method::CONNECT {
+                                            return Ok(
+                                                crate::proxy::http_utils::create_error_response(
+                                                    hyper::StatusCode::METHOD_NOT_ALLOWED,
+                                                    "CONNECT is not supported on a reverse proxy listener",
+                                                ),
+                                            );
+                                        }
+                                        crate::proxy::http::handle_http_request(
+                                            req,
+                                            client_addr,
+                                            origin,
+                                            on_flow,
+                                            connector,
+                                            interceptor,
+                                            true,
+                                            policy,
+                                            target_addr,
+                                            loop_detector,
+                                            circuit_breaker,
+                                            Some(handshake),
+                                            reverse_config,
+                                        )
+                                        .await
+                                    }
+                                }),
+                            )
+                            .await
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            client = %client_addr,
+                            error = %e,
+                            "inbound reverse TLS handshake failed"
+                        );
+                        Ok(())
+                    }
+                }
+            } else {
+                // Both protocols on the plaintext listener, detected from the connection preface. An
+                // H2 client that speaks plaintext (h2c, "prior knowledge") is how gRPC is used inside a
+                // network that does not terminate TLS; serving only HTTP/1.1 meant those requests were
+                // parsed as HTTP/1.1 or rejected outright, so they could not be captured at all.
+                // H1 clients are unaffected: `auto` only chooses H2 when it sees the H2 preface.
+                let mut builder = hyper_util::server::conn::auto::Builder::new(
+                    hyper_util::rt::TokioExecutor::new(),
                 )
-                .await;
+                .http1_only();
+                builder
+                    .http1()
+                    .timer(hyper_util::rt::TokioTimer::new())
+                    .header_read_timeout(Duration::from_secs(10))
+                    .preserve_header_case(true)
+                    .title_case_headers(true);
+                builder
+                    .serve_connection_with_upgrades(
+                        TokioIo::new(stream),
+                        service_fn(move |req| {
+                            let connector = connector_rx.borrow().clone();
+                            handle_request(
+                                req,
+                                client_addr,
+                                origin.clone(),
+                                on_flow.clone(),
+                                ca.clone(),
+                                connector,
+                                interceptor.clone(),
+                                target_addr,
+                                policy.clone(),
+                                loop_detector.clone(),
+                                circuit_breaker.clone(),
+                                reverse_config.clone(),
+                            )
+                        }),
+                    )
+                    .await
+            };
 
             let stats = crate::interceptor::ConnectionStats {
                 duration_ms: conn_start.elapsed().as_millis() as u64,

@@ -872,12 +872,12 @@ AI/MCP 是 RelayCore 的差异化 adapter，但不能替代底层协议正确性
 
 > 以下时间仅表示建议的投入顺序和滚动窗口，不是版本 deadline。每个阶段以退出条件为准；未完成的必做项顺延，不为追赶日期并行铺开大量新协议。
 
-> **2026-12-29 重新评估**：Phase A 退出条件已全部关闭（含 `BodyObservation::Off` 零拷贝与 serde 默认对齐，并修复 `BodyObservation::Full` 下未 poll `TapBody` drop 覆盖已录响应体的竞态）；
-> Phase B 的 L7 基线核心全部完成（H2/WS/SSE/SNI/ALPN/TLS 策略 + **Reverse 模式与多监听共存**，决策 0015，含 HTTP/MCP/CLI 控制面），
-> 剩余透明捕获三平台内核级 E2E 与 HTTPS 入站反代；
+> **2026-12-30 重新评估**：Phase A 退出条件已全部关闭（含 `BodyObservation::Off` 零拷贝与 serde 默认对齐，并修复 `BodyObservation::Full` 下未 poll `TapBody` drop 覆盖已录响应体的竞态）；
+> Phase B 的 L7 基线核心全部完成（H2/WS/SSE/SNI/ALPN/TLS 策略 + **HTTP/HTTPS 入站 Reverse 模式与多监听共存**，决策 0015，含 AutoCa/CustomPem 与 HTTP/MCP/CLI 全栈控制面），
+> 剩余透明捕获三平台内核级 E2E；
 > Phase C 已交付：gRPC framing + `.proto` 读时解码、rule trace、codec registry、HAR 共享信封、MCP 幂等键、
 > **读时语义内容检查器**（GraphQL/JSON/XML/form/multipart/gRPC/hex，零热路径开销，HTTP/MCP/WebUI 三端贯通）、
-> **规则干跑 before/after mutation diff**、**带 TTL 自动回滚的临时规则事务**、
+> **规则干跑 before/after mutation diff**（HTTP/MCP/WebUI TraceView）、**带 TTL 自动回滚的临时规则事务**（HTTP/MCP/WebUI RulesView）、
 > **Server-side Response Replay**（HTTP/MCP/WebUI + 线路 E2E）与**可复现 seed 抖动/概率故障/截断响应体注入**（MCP 32 个工具）；Phase D 未启动。
 > 高改造项（TUN/SOCKS/DNS、HTTP/3）维持延后，理由见 §24.11。
 

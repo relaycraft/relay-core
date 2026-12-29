@@ -113,6 +113,10 @@ async fn forward_and_reverse_listeners_coexist_and_share_rules_and_capture() {
                 mode: ListenerMode::Reverse {
                     upstream: format!("http://{reverse_upstream}"),
                     preserve_host: false,
+                    tls: false,
+                    tls_domain: None,
+                    tls_cert: None,
+                    tls_key: None,
                 },
             },
             ca_cert.clone(),
@@ -202,6 +206,10 @@ async fn listener_rejects_duplicate_id_and_port_conflict_immediately() {
                 mode: ListenerMode::Reverse {
                     upstream: format!("http://{upstream}"),
                     preserve_host: false,
+                    tls: false,
+                    tls_domain: None,
+                    tls_cert: None,
+                    tls_key: None,
                 },
             },
             ca_cert.clone(),
@@ -219,6 +227,10 @@ async fn listener_rejects_duplicate_id_and_port_conflict_immediately() {
                 mode: ListenerMode::Reverse {
                     upstream: format!("http://{upstream}"),
                     preserve_host: false,
+                    tls: false,
+                    tls_domain: None,
+                    tls_cert: None,
+                    tls_key: None,
                 },
             },
             ca_cert.clone(),
@@ -240,6 +252,10 @@ async fn listener_rejects_duplicate_id_and_port_conflict_immediately() {
                 mode: ListenerMode::Reverse {
                     upstream: format!("http://{upstream}"),
                     preserve_host: false,
+                    tls: false,
+                    tls_domain: None,
+                    tls_cert: None,
+                    tls_key: None,
                 },
             },
             ca_cert,

@@ -5,10 +5,31 @@
 //! intercept, body codec, SSE/gRPC/WebSocket, TLS verification, recording) without duplicating it.
 
 use crate::proxy::http_utils::RequestMeta;
+use crate::tls::CertificateAuthority;
+use rustls::ServerConfig;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use std::path::PathBuf;
+use std::sync::Arc;
 use url::Url;
 
 /// Tag placed on flows that arrived through a reverse proxy listener.
 pub const REVERSE_TAG: &str = "reverse";
+
+/// Inbound TLS termination configuration for an HTTPS reverse proxy listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundTlsConfig {
+    /// Sign a leaf certificate on the fly using the engine's CA.
+    AutoCa {
+        /// Domain/IP for the server certificate (defaults to `"localhost"`).
+        domain: String,
+    },
+    /// Serve an explicit PEM certificate chain and private key from disk.
+    CustomPem {
+        cert_path: PathBuf,
+        key_path: PathBuf,
+    },
+}
 
 /// Fixed upstream configuration for a reverse proxy listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,10 +39,12 @@ pub struct ReverseProxyConfig {
     /// When `true`, forward the client's original `Host` header unchanged.
     /// When `false` (default), rewrite `Host` to match `upstream`'s authority.
     pub preserve_host: bool,
+    /// Optional inbound TLS termination so this listener accepts HTTPS directly.
+    pub inbound_tls: Option<InboundTlsConfig>,
 }
 
 impl ReverseProxyConfig {
-    /// Build a validated reverse proxy target (defaulting to `preserve_host = false`).
+    /// Build a validated reverse proxy target (defaulting to `preserve_host = false`, plaintext inbound).
     pub fn new(mut upstream: Url) -> Result<Self, String> {
         if !matches!(upstream.scheme(), "http" | "https") {
             return Err(format!(
@@ -36,11 +59,17 @@ impl ReverseProxyConfig {
         Ok(Self {
             upstream,
             preserve_host: false,
+            inbound_tls: None,
         })
     }
 
     pub fn with_preserve_host(mut self, preserve_host: bool) -> Self {
         self.preserve_host = preserve_host;
+        self
+    }
+
+    pub fn with_inbound_tls(mut self, tls: InboundTlsConfig) -> Self {
+        self.inbound_tls = Some(tls);
         self
     }
 
@@ -52,6 +81,68 @@ impl ReverseProxyConfig {
             None => host.to_string(),
         }
     }
+}
+
+/// Load and validate a custom PEM cert/key pair into a `rustls::ServerConfig` with H2 + H1 ALPN.
+pub fn load_custom_pem_server_config(
+    cert_path: &std::path::Path,
+    key_path: &std::path::Path,
+) -> Result<Arc<ServerConfig>, String> {
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
+        .map_err(|e| {
+            format!(
+                "failed to read reverse TLS cert '{}': {e}",
+                cert_path.display()
+            )
+        })?
+        .collect::<Result<_, _>>()
+        .map_err(|e| {
+            format!(
+                "failed to parse PEM certs in '{}': {e}",
+                cert_path.display()
+            )
+        })?;
+    if certs.is_empty() {
+        return Err(format!(
+            "reverse TLS cert '{}' contains no PEM certificates",
+            cert_path.display()
+        ));
+    }
+
+    let key = PrivateKeyDer::from_pem_file(key_path).map_err(|e| {
+        format!(
+            "failed to read/parse reverse TLS private key '{}': {e}",
+            key_path.display()
+        )
+    })?;
+
+    let mut server_config =
+        ServerConfig::builder_with_provider(crate::tls::default_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("failed to configure reverse TLS protocol versions: {e}"))?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(|e| format!("invalid reverse TLS cert/key pair: {e}"))?;
+    server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(Arc::new(server_config))
+}
+
+/// Build a `tokio_rustls::TlsAcceptor` for an inbound HTTPS reverse proxy listener.
+pub async fn build_inbound_tls_acceptor(
+    cfg: &InboundTlsConfig,
+    ca: &CertificateAuthority,
+) -> Result<tokio_rustls::TlsAcceptor, String> {
+    let server_config = match cfg {
+        InboundTlsConfig::AutoCa { domain } => ca
+            .gen_reverse_server_config(domain)
+            .await
+            .map_err(|e| e.to_string())?,
+        InboundTlsConfig::CustomPem {
+            cert_path,
+            key_path,
+        } => load_custom_pem_server_config(cert_path, key_path)?,
+    };
+    Ok(tokio_rustls::TlsAcceptor::from(server_config))
 }
 
 /// Operating mode of a proxy listener.

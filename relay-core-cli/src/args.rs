@@ -561,6 +561,22 @@ pub enum ListenersAction {
         #[arg(long)]
         preserve_host: bool,
 
+        /// Terminate inbound HTTPS TLS on this reverse proxy listener (uses daemon CA unless --tls-cert/--tls-key are set)
+        #[arg(long)]
+        tls: bool,
+
+        /// Domain or IP for the auto-CA certificate when --tls is set (default: localhost)
+        #[arg(long, value_name = "DOMAIN")]
+        tls_domain: Option<String>,
+
+        /// Custom server certificate chain PEM for inbound HTTPS reverse proxy (requires --tls-key)
+        #[arg(long, value_name = "PATH")]
+        tls_cert: Option<PathBuf>,
+
+        /// Custom server private key PEM for inbound HTTPS reverse proxy (requires --tls-cert)
+        #[arg(long, value_name = "PATH")]
+        tls_key: Option<PathBuf>,
+
         /// Override path to CA certificate PEM
         #[arg(long)]
         ca_cert: Option<PathBuf>,

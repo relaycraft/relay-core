@@ -35,5 +35,5 @@ pub mod tunnel;
 pub mod upstream_tls;
 pub mod websocket;
 
-pub use reverse::{ProxyMode, REVERSE_TAG, ReverseProxyConfig};
+pub use reverse::{InboundTlsConfig, ProxyMode, REVERSE_TAG, ReverseProxyConfig};
 pub use server::{start_proxy, start_proxy_with_mode};
