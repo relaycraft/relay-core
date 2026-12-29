@@ -1,11 +1,12 @@
 import { createSignal, createResource, createMemo, createEffect, on, Show, For, Switch, Match, ErrorBoundary } from 'solid-js';
-import { getFlow, getFlowRuleTrace, replayFlow, exportFlowHar } from '@/lib/api';
+import { getFlow, getFlowRuleTrace, inspectFlow, replayFlow, serverReplayFlow, exportFlowHar } from '@/lib/api';
 import { bodyBytes, decodeBodyText } from '@/lib/bodyText';
 import { buildCurlCommand } from '@/lib/flowActions';
 import { flowTrace } from '@/lib/flowTrace';
 import { grpcOutcome } from '@/lib/flowSummary';
+import { formatSemanticJson, hasRichSemanticView, semanticBadgeLabel } from '@/lib/semanticView';
 import { store } from '@/lib/store';
-import type { Flow, HttpLayer, HttpResponse, BodyData } from '@/types/api';
+import type { Flow, HttpLayer, HttpResponse, BodyData, BodyInspection, FlowInspection } from '@/types/api';
 import { parseSseEvent, selectSseEvents, type SseEventRecord } from '@/lib/sseEvents';
 import { toPem } from '@/lib/certificate';
 import { describeRuleEvaluation } from '@/lib/ruleTrace';
@@ -79,6 +80,18 @@ export default function FlowDetail(props: { flowId: string }) {
     ({ id }) => getFlow(id),
   );
 
+  // Read-time semantic body inspection (GraphQL / Form / Multipart / XML / binary metadata).
+  // Only fetched when the Payload tab is open so browsing Headers stays zero-overhead.
+  const [inspection] = createResource(
+    () =>
+      activeTab() === 'payload'
+        ? { id: props.flowId, gen: store.state.flowDetailGeneration }
+        : null,
+    ({ id }) => inspectFlow(id).catch(() => null),
+  );
+
+  const [mockNotice, setMockNotice] = createSignal<string | null>(null);
+
   /** The flow for this selection. A refresh keeps the previous value, so an id check avoids
    *  showing another connection while the new one is still loading. */
   const loadedFlow = () => {
@@ -124,6 +137,14 @@ export default function FlowDetail(props: { flowId: string }) {
   async function handleReplay() {
     try {
       await replayFlow(props.flowId);
+    } catch {}
+  }
+
+  async function handleServerReplay() {
+    try {
+      const res = await serverReplayFlow(props.flowId, { temporary: true, ttl_secs: 300 });
+      setMockNotice(`Mocked ${res.status} (5m)`);
+      window.setTimeout(() => setMockNotice(null), 2500);
     } catch {}
   }
 
@@ -187,6 +208,15 @@ export default function FlowDetail(props: { flowId: string }) {
           >
             Replay
           </button>
+          <Show when={payloadResponse()}>
+            <button
+              class="px-2 h-6 text-[12px] text-text-dim hover:text-text hover:bg-hover rounded transition-colors"
+              onClick={handleServerReplay}
+              title="Serve this recorded response as a 5-minute temporary mock rule"
+            >
+              {mockNotice() ?? 'Mock'}
+            </button>
+          </Show>
           <button
             class="px-2 h-6 text-[12px] text-text-dim hover:text-text hover:bg-hover rounded transition-colors"
             onClick={handleExportHar}
@@ -245,7 +275,11 @@ export default function FlowDetail(props: { flowId: string }) {
                   <HeadersView flow={current()} />
                 </Match>
                 <Match when={activeTab() === 'payload'}>
-                  <PayloadView flow={current()} view={effectiveView()} />
+                  <PayloadView
+                    flow={current()}
+                    view={effectiveView()}
+                    inspection={inspection()?.flow_id === props.flowId ? inspection() : null}
+                  />
                 </Match>
                 <Match when={activeTab() === 'timing'}>
                   <TimingView flow={current()} />
@@ -430,7 +464,11 @@ function HeaderTable(props: { headers: [string, string][] }) {
   );
 }
 
-function PayloadView(props: { flow: Flow; view: 'json' | 'hex' | 'text' }) {
+function PayloadView(props: {
+  flow: Flow;
+  view: 'json' | 'hex' | 'text';
+  inspection?: FlowInspection | null;
+}) {
   // Read reactively: a body that streams in after the row was selected arrives as a new flow, and a
   // captured `http` here would keep showing "No request body" for it.
   const http = () => (props.flow.layer as HttpLayer)?.data;
@@ -448,8 +486,11 @@ function PayloadView(props: { flow: Flow; view: 'json' | 'hex' | 'text' }) {
         fallback={<div class="text-text-dim text-xs">No request body</div>}
       >
         {(body) => (
-          <section>
+          <section class="space-y-2">
             <h3 class="text-accent text-[13px] font-bold mb-1">Request Body</h3>
+            <Show when={hasRichSemanticView(props.inspection?.request)}>
+              <SemanticBodyPanel inspection={props.inspection!.request!} />
+            </Show>
             <BodyDisplay
               body={body()}
               view={props.view}
@@ -461,8 +502,11 @@ function PayloadView(props: { flow: Flow; view: 'json' | 'hex' | 'text' }) {
 
       <Show when={http()?.response?.body}>
         {(body) => (
-          <section>
+          <section class="space-y-2">
             <h3 class="text-accent text-[13px] font-bold mb-1">Response Body</h3>
+            <Show when={hasRichSemanticView(props.inspection?.response)}>
+              <SemanticBodyPanel inspection={props.inspection!.response!} />
+            </Show>
             <BodyDisplay
               body={body()}
               view={props.view}
@@ -471,6 +515,145 @@ function PayloadView(props: { flow: Flow; view: 'json' | 'hex' | 'text' }) {
           </section>
         )}
       </Show>
+    </div>
+  );
+}
+
+/**
+ * Core-decoded semantic view (GraphQL, Form URL-encoded, Multipart, XML, filename/budget badges).
+ * Parsing happens in Rust (`GET /api/v1/flows/{id}/inspect`); this panel only renders the structured
+ * result so Web UI, CLI, and MCP share one semantic truth.
+ */
+function SemanticBodyPanel(props: { inspection: BodyInspection }) {
+  const c = () => props.inspection.content;
+  const meta = () => props.inspection.metadata;
+
+  return (
+    <div class="rounded-md border border-border/70 bg-surface-alt/50 p-2 space-y-2 text-[12px]">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="px-1.5 py-0.5 rounded bg-accent/15 text-accent font-semibold">
+          {semanticBadgeLabel(c())}
+        </span>
+        <Show when={meta().filename}>
+          <span class="font-mono text-text-dim">file: {meta().filename}</span>
+        </Show>
+        <Show when={meta().charset}>
+          <span class="font-mono text-text-dim">charset: {meta().charset}</span>
+        </Show>
+        <Show when={props.inspection.budget_exceeded}>
+          <span class="px-1.5 py-0.5 rounded bg-warn/15 text-warn">budget exceeded</span>
+        </Show>
+      </div>
+
+      <Show when={props.inspection.parse_error}>
+        <div class="text-warn break-all">Parse note: {props.inspection.parse_error}</div>
+      </Show>
+
+      <Switch>
+        <Match when={c().kind === 'graphql_request'}>
+          {(() => {
+            const gql = c() as Extract<BodyInspection['content'], { kind: 'graphql_request' }>;
+            return (
+              <div class="space-y-1.5">
+                <pre class="p-2 rounded bg-surface border border-border/50 font-mono text-[12px] whitespace-pre-wrap break-all">
+                  {gql.query}
+                </pre>
+                <Show when={gql.variables != null}>
+                  <div>
+                    <div class="text-text-dim mb-0.5">Variables</div>
+                    <pre class="p-2 rounded bg-surface border border-border/50 font-mono text-[12px] whitespace-pre-wrap break-all">
+                      {formatSemanticJson(gql.variables)}
+                    </pre>
+                  </div>
+                </Show>
+              </div>
+            );
+          })()}
+        </Match>
+
+        <Match when={c().kind === 'graphql_response'}>
+          {(() => {
+            const gql = c() as Extract<BodyInspection['content'], { kind: 'graphql_response' }>;
+            return (
+              <Show when={(gql.errors?.length ?? 0) > 0}>
+                <div class="space-y-1">
+                  <div class="text-error font-semibold">GraphQL Errors ({gql.error_count})</div>
+                  <pre class="p-2 rounded bg-surface border border-error/40 font-mono text-[12px] whitespace-pre-wrap break-all">
+                    {formatSemanticJson(gql.errors)}
+                  </pre>
+                </div>
+              </Show>
+            );
+          })()}
+        </Match>
+
+        <Match when={c().kind === 'form_url_encoded'}>
+          {(() => {
+            const form = c() as Extract<BodyInspection['content'], { kind: 'form_url_encoded' }>;
+            return (
+              <div class="divide-y divide-border/40 rounded border border-border/50 bg-surface">
+                <For each={form.fields}>
+                  {(field) => (
+                    <div class="flex gap-2 px-2 py-1">
+                      <span class="w-44 shrink-0 font-mono text-text-dim break-all">{field.name}</span>
+                      <span class="min-w-0 flex-1 font-mono text-text break-all">{field.value}</span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            );
+          })()}
+        </Match>
+
+        <Match when={c().kind === 'multipart'}>
+          {(() => {
+            const mp = c() as Extract<BodyInspection['content'], { kind: 'multipart' }>;
+            return (
+              <div class="space-y-1.5">
+                <For each={mp.parts}>
+                  {(part, idx) => (
+                    <div class="rounded border border-border/50 bg-surface p-2 space-y-1">
+                      <div class="flex flex-wrap items-center gap-2 text-text-dim">
+                        <span class="font-semibold text-text">
+                          #{idx() + 1} {part.name ?? '(unnamed)'}
+                        </span>
+                        <Show when={part.filename}>
+                          <span class="font-mono">filename={part.filename}</span>
+                        </Show>
+                        <Show when={part.content_type}>
+                          <span class="font-mono">{part.content_type}</span>
+                        </Show>
+                        <span>{formatBytes(part.size)}</span>
+                      </div>
+                      <Show when={part.text_preview}>
+                        <pre class="font-mono text-[11px] whitespace-pre-wrap break-all text-text">
+                          {part.text_preview}
+                        </pre>
+                      </Show>
+                      <Show when={part.hex_preview}>
+                        <pre class="font-mono text-[11px] whitespace-pre-wrap break-all text-text-dim">
+                          hex: {part.hex_preview}
+                        </pre>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            );
+          })()}
+        </Match>
+
+        <Match when={c().kind === 'xml'}>
+          {(() => {
+            const xml = c() as Extract<BodyInspection['content'], { kind: 'xml' }>;
+            return (
+              <Show when={xml.declaration}>
+                <div class="font-mono text-text-dim">{xml.declaration}</div>
+              </Show>
+            );
+          })()}
+        </Match>
+      </Switch>
     </div>
   );
 }

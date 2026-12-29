@@ -43,6 +43,80 @@ export interface BodyData {
   grpc?: GrpcBody | null;
 }
 
+export interface ContentMetadata {
+  mime_type?: string | null;
+  charset?: string | null;
+  boundary?: string | null;
+  filename?: string | null;
+  declared_encoding?: string | null;
+  body_size: number;
+  stored_bytes: number;
+}
+
+export interface FormField {
+  name: string;
+  value: string;
+}
+
+export interface MultipartPart {
+  name?: string | null;
+  filename?: string | null;
+  content_type?: string | null;
+  size: number;
+  is_binary: boolean;
+  text_preview?: string | null;
+  hex_preview?: string | null;
+  truncated: boolean;
+}
+
+export type InspectedContent =
+  | { kind: 'empty' }
+  | {
+      kind: 'graphql_request';
+      operation_type?: string | null;
+      operation_name?: string | null;
+      query: string;
+      variables?: unknown;
+      extensions?: unknown;
+      batch_count?: number | null;
+    }
+  | {
+      kind: 'graphql_response';
+      has_data: boolean;
+      error_count: number;
+      errors?: unknown[];
+      data?: unknown;
+      extensions?: unknown;
+    }
+  | { kind: 'json'; value: unknown; root_type: string }
+  | { kind: 'form_url_encoded'; fields: FormField[]; total_fields: number; truncated: boolean }
+  | { kind: 'multipart'; boundary: string; parts: MultipartPart[]; total_parts: number; truncated: boolean }
+  | { kind: 'xml'; root_tag?: string | null; declaration?: string | null; text: string; truncated: boolean }
+  | { kind: 'grpc'; body: GrpcBody; total_payload_bytes: number; is_unary: boolean }
+  | { kind: 'text'; text: string; line_count: number; truncated: boolean }
+  | {
+      kind: 'binary';
+      hex_preview: string;
+      preview_bytes: number;
+      total_bytes: number;
+      base64_preview?: string | null;
+      truncated: boolean;
+    };
+
+export interface BodyInspection {
+  direction: string;
+  metadata: ContentMetadata;
+  content: InspectedContent;
+  budget_exceeded: boolean;
+  parse_error?: string | null;
+}
+
+export interface FlowInspection {
+  flow_id: string;
+  request?: BodyInspection | null;
+  response?: BodyInspection | null;
+}
+
 /** One length-prefixed message inside a gRPC body. */
 export interface GrpcMessage {
   index: number;

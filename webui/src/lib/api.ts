@@ -37,6 +37,10 @@ export function getFlow(id: string): Promise<Flow> {
   return request<Flow>(`${BASE}/flows/${encodeURIComponent(id)}`);
 }
 
+export function inspectFlow(id: string): Promise<import('@/types/api').FlowInspection> {
+  return request(`${BASE}/flows/${encodeURIComponent(id)}/inspect`);
+}
+
 export function getFlowRuleTrace(id: string): Promise<import('@/types/api').FlowRuleTrace> {
   return request(`${BASE}/flows/${encodeURIComponent(id)}/trace`);
 }
@@ -52,6 +56,16 @@ export function exportFlowsHar(params: Record<string, string>): Promise<Response
 
 export function replayFlow(id: string): Promise<unknown> {
   return request(`${BASE}/flows/${encodeURIComponent(id)}/replay`, { method: 'POST' });
+}
+
+export function serverReplayFlow(
+  id: string,
+  options?: { match_method?: boolean; match_query?: boolean; temporary?: boolean; ttl_secs?: number },
+): Promise<{ rule_id: string; transaction_id?: string; temporary: boolean; status: number }> {
+  return request(`${BASE}/flows/${encodeURIComponent(id)}/server-replay`, {
+    method: 'POST',
+    body: JSON.stringify(options ?? { temporary: true, ttl_secs: 300 }),
+  });
 }
 
 // Rules
