@@ -2,7 +2,7 @@ use super::ToolError;
 use super::{ToolOutcome, ToolSpec, ack_output_schema, ok_ack, ok_json, require_str, tool};
 use crate::server::ProbeContext;
 use relay_core_api::flow::Layer;
-use relay_core_api::har::flow_to_har_entry;
+use relay_core_api::har::{entries_to_har_log, flow_to_har_entry};
 use relay_core_api::modification::FlowQuery;
 use rmcp::model::Tool;
 use serde_json::{Value, json};
@@ -289,13 +289,7 @@ pub async fn export_har(ctx: &Arc<ProbeContext>, args: Value) -> Result<ToolOutc
         entries
     };
 
-    let har = json!({
-        "log": {
-            "version": "1.2",
-            "creator": { "name": "RelayCore", "version": env!("CARGO_PKG_VERSION") },
-            "entries": entries
-        }
-    });
+    let har = entries_to_har_log(entries);
 
     ok_json(&har)
 }

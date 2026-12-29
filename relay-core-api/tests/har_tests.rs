@@ -218,3 +218,20 @@ fn a_text_body_has_no_encoding_key() {
         "utf-8 text needs no encoding marker"
     );
 }
+
+#[test]
+fn flows_to_har_log_wraps_entries_in_har_1_2_envelope() {
+    use relay_core_api::har::flows_to_har_log;
+
+    let flow = flow_with_timing(ResponseTiming {
+        time_to_first_byte: Some(5),
+        time_to_last_byte: Some(10),
+        connect_time_ms: None,
+        ssl_time_ms: None,
+    });
+    let doc = flows_to_har_log(&[flow]);
+    assert_eq!(doc["log"]["version"], "1.2");
+    assert_eq!(doc["log"]["creator"]["name"], "RelayCore");
+    assert_eq!(doc["log"]["creator"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(doc["log"]["entries"].as_array().map(Vec::len), Some(1));
+}

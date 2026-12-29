@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use relay_core_api::flow::Layer;
-use relay_core_api::har::flow_to_har_entry;
+use relay_core_api::har::{entries_to_har_log, flow_to_har_entry};
 use relay_core_api::modification::FlowQuery;
 use relay_core_api::modification::FlowSummary;
 use serde::{Deserialize, Serialize};
@@ -247,15 +247,7 @@ async fn get_flow_har(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let flow = ctx.flows.get_flow(&id).await.ok_or(StatusCode::NOT_FOUND)?;
-    let entry = flow_to_har_entry(&flow);
-    let har = serde_json::json!({
-        "log": {
-            "version": "1.2",
-            "creator": { "name": "RelayCore", "version": env!("CARGO_PKG_VERSION") },
-            "entries": [entry]
-        }
-    });
-    Ok(Json(har))
+    Ok(Json(entries_to_har_log(vec![flow_to_har_entry(&flow)])))
 }
 
 /// GET /api/v1/flows/export/har — batch export flows as HAR log
@@ -284,13 +276,7 @@ async fn export_har(
         }
     }
 
-    Json(serde_json::json!({
-        "log": {
-            "version": "1.2",
-            "creator": { "name": "RelayCore", "version": env!("CARGO_PKG_VERSION") },
-            "entries": entries
-        }
-    }))
+    Json(entries_to_har_log(entries))
 }
 
 #[cfg(test)]

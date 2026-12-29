@@ -167,6 +167,26 @@ pub fn flow_to_har_entry(flow: &Flow) -> Value {
     })
 }
 
+/// Wrap pre-converted HAR entries in a standard HAR 1.2 `log` envelope.
+///
+/// Single source of truth shared by the HTTP API and MCP probe so creator metadata and envelope
+/// version cannot drift between adapters.
+pub fn entries_to_har_log(entries: Vec<Value>) -> Value {
+    json!({
+        "log": {
+            "version": "1.2",
+            "creator": { "name": "RelayCore", "version": env!("CARGO_PKG_VERSION") },
+            "entries": entries
+        }
+    })
+}
+
+/// Convert a slice of flows into a complete HAR 1.2 `log` document.
+pub fn flows_to_har_log(flows: &[Flow]) -> Value {
+    let entries = flows.iter().map(flow_to_har_entry).collect();
+    entries_to_har_log(entries)
+}
+
 fn har_headers_size(
     headers: &[(String, String)],
     method: &str,
