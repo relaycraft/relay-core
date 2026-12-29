@@ -47,9 +47,8 @@ fn all_tool_schemas_registered() {
     let schemas = tools::tool_list();
     let names: Vec<&str> = schemas.iter().map(|t| t.name.as_ref()).collect();
 
-    // 19 traffic/policy tools plus the 3 lifecycle tools an agent needs in order to control the
-    // proxy it is reading traffic from.
-    assert_eq!(schemas.len(), 22, "registered tools: {names:?}");
+    // 19 traffic/policy tools + 3 lifecycle tools + 3 listener management tools.
+    assert_eq!(schemas.len(), 25, "registered tools: {names:?}");
 
     for expected in [
         "proxy_status",
@@ -74,6 +73,9 @@ fn all_tool_schemas_registered() {
         "clear_flows",
         "get_script",
         "set_script",
+        "list_listeners",
+        "start_listener",
+        "stop_listener",
     ] {
         assert!(names.contains(&expected), "missing tool: {expected}");
     }
@@ -831,6 +833,7 @@ fn observation_tools_are_marked_read_only() {
         "get_policy",
         "list_rules",
         "get_script",
+        "list_listeners",
     ] {
         let schema = schemas
             .iter()
@@ -924,4 +927,65 @@ async fn write_results_carry_ok_and_typed_fields() {
         "a write must report what it created: {}",
         mocked.structured
     );
+}
+
+// ── Managed listeners (reverse proxy & multi-listener) ──
+
+#[tokio::test]
+async fn start_list_and_stop_reverse_listener_over_mcp() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = std::env::temp_dir().join(format!("relay-probe-listeners-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let ctx = new_ctx().await;
+
+    let initial = tools::list_listeners(&ctx).await.expect("list empty");
+    assert_eq!(initial.structured["count"], 0);
+
+    let started = tools::start_listener(
+        &ctx,
+        json!({
+            "id": "mcp-rev",
+            "port": 0,
+            "upstream": "http://127.0.0.1:9998",
+            "preserve_host": true,
+            "ca_cert": dir.join("ca_cert.pem"),
+            "ca_key": dir.join("ca_key.pem")
+        }),
+    )
+    .await
+    .expect("start_listener");
+    assert_eq!(started.structured["ok"], true);
+    assert_eq!(started.structured["listener"]["id"], "mcp-rev");
+    assert_eq!(started.structured["listener"]["state"], "running");
+    assert!(started.structured["listener"]["port"].as_u64().unwrap_or(0) > 0);
+
+    let listed = tools::list_listeners(&ctx).await.expect("list running");
+    assert_eq!(listed.structured["count"], 1);
+
+    let dup = tools::start_listener(
+        &ctx,
+        json!({
+            "id": "mcp-rev",
+            "port": 0,
+            "upstream": "http://127.0.0.1:9998",
+            "ca_cert": dir.join("ca_cert.pem"),
+            "ca_key": dir.join("ca_key.pem")
+        }),
+    )
+    .await
+    .expect_err("duplicate listener id must fail");
+    assert_eq!(dup.code(), Some("listener_conflict"));
+
+    let stopped = tools::stop_listener(&ctx, json!({ "id": "mcp-rev" }))
+        .await
+        .expect("stop_listener");
+    assert_eq!(stopped.structured["ok"], true);
+    assert_eq!(stopped.structured["listener"]["state"], "stopped");
+
+    let missing = tools::stop_listener(&ctx, json!({ "id": "no-such-listener" }))
+        .await
+        .expect_err("missing listener must error");
+    assert!(matches!(missing, ToolError::NotFound(_)));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

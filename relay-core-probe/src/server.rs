@@ -7,8 +7,9 @@ use relay_core_api::flow::FlowUpdate;
 use relay_core_runtime::CoreState;
 use relay_core_runtime::audit::AuditEventKind;
 use relay_core_runtime::services::{
-    AuditService, FlowEventHub, FlowReadService, InterceptService, PolicyService,
-    ProxyControlService, RuleService, RuntimeStatusService, ScriptService,
+    AuditService, CoreListenerService, FlowEventHub, FlowReadService, InterceptService,
+    ListenerService, PolicyService, ProxyControlService, RuleService, RuntimeStatusService,
+    ScriptService,
 };
 use rmcp::{
     ErrorData, ServerHandler,
@@ -50,6 +51,7 @@ pub struct ProbeContext {
     pub status: Arc<dyn RuntimeStatusService>,
     pub policy: Arc<dyn PolicyService>,
     pub script: Arc<dyn ScriptService>,
+    pub listeners: Arc<dyn ListenerService>,
     /// Proxy lifecycle control. Present when the host owns a proxy (the daemon, or any host that
     /// passes its controller); `None` means an agent can never start one from here, which the
     /// lifecycle tools report as `proxy_control_unavailable` rather than pretending.
@@ -69,6 +71,7 @@ impl ProbeContext {
             status: core.clone(),
             policy: core.clone(),
             script: core.clone(),
+            listeners: Arc::new(CoreListenerService::new(core.clone())),
             proxy: None,
             idempotency: std::sync::Mutex::new(Default::default()),
         }

@@ -55,5 +55,8 @@
 ## 后果
 
 - **正面**：补齐 Phase B 最后一个主要 M1 缺失项（Reverse + 多监听），现有全部宿主契约零破坏。
+- **控制面暴露**：通过 `ListenerService` 窄 trait 统一暴露到 HTTP API（`GET/POST /api/v1/listeners`、
+  `DELETE /api/v1/listeners/{id}`）、MCP 工具（`list_listeners` / `start_listener` / `stop_listener`）
+  与 CLI（`relay-core listeners list|start|stop`）。
 - **边界**：当前反向监听面向明文 HTTP/WebSocket 入站 + HTTP/HTTPS 上游；入站自签 TLS 终结（HTTPS reverse
-  listener）与 CLI/HTTP/MCP 管理端点可作为下一步增量叠加，无需改动本核心模型。
+  listener）可作为下一步增量叠加，无需改动本核心模型。

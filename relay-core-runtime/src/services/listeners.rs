@@ -5,9 +5,14 @@
 //! fail immediately, shares the host's rule/script/event/storage pipeline, and exposes explicit
 //! per-listener status and shutdown.
 
+use crate::CoreState;
+use crate::paths::CaPaths;
+use async_trait::async_trait;
 use relay_core_lib::{ProxyMode, ReverseProxyConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::sync::oneshot;
 use url::Url;
 
@@ -182,5 +187,123 @@ impl ListenerRegistry {
             self.listeners.values().map(|l| l.status.clone()).collect();
         items.sort_by(|a, b| a.id.cmp(&b.id));
         items
+    }
+}
+
+/// Request payload accepted by HTTP/MCP/CLI adapters to start a managed listener.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenerStartRequest {
+    pub id: String,
+    #[serde(default)]
+    pub port: u16,
+    pub mode: ListenerMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_key: Option<PathBuf>,
+}
+
+/// Typed control errors so HTTP status codes and MCP structured errors never parse prose.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ListenerControlError {
+    #[error("invalid listener configuration: {0}")]
+    InvalidConfig(String),
+    #[error("listener conflict: {0}")]
+    Conflict(String),
+    #[error("listener not found: {0}")]
+    NotFound(String),
+    #[error("failed to start listener: {0}")]
+    StartFailed(String),
+}
+
+impl ListenerControlError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidConfig(_) => "invalid_config",
+            Self::Conflict(_) => "listener_conflict",
+            Self::NotFound(_) => "listener_not_found",
+            Self::StartFailed(_) => "start_failed",
+        }
+    }
+}
+
+/// Narrow capability trait for managing additional forward/reverse listeners across adapters.
+#[async_trait]
+pub trait ListenerService: Send + Sync {
+    fn list_listeners(&self) -> Vec<ListenerStatus>;
+
+    async fn start_listener(
+        &self,
+        request: ListenerStartRequest,
+    ) -> Result<ListenerStatus, ListenerControlError>;
+
+    fn stop_listener(&self, id: &str) -> Result<ListenerStatus, ListenerControlError>;
+}
+
+/// Default [`ListenerService`] backed by [`CoreState`].
+pub struct CoreListenerService {
+    state: Arc<CoreState>,
+}
+
+impl CoreListenerService {
+    pub fn new(state: Arc<CoreState>) -> Self {
+        Self { state }
+    }
+}
+
+#[async_trait]
+impl ListenerService for CoreListenerService {
+    fn list_listeners(&self) -> Vec<ListenerStatus> {
+        self.state.list_listeners()
+    }
+
+    async fn start_listener(
+        &self,
+        request: ListenerStartRequest,
+    ) -> Result<ListenerStatus, ListenerControlError> {
+        if request.id.trim().is_empty() {
+            return Err(ListenerControlError::InvalidConfig(
+                "listener id must not be empty".to_string(),
+            ));
+        }
+        request
+            .mode
+            .to_proxy_mode()
+            .map_err(ListenerControlError::InvalidConfig)?;
+
+        let ca = CaPaths::resolve(request.ca_cert, request.ca_key)
+            .map_err(ListenerControlError::InvalidConfig)?;
+
+        let spec = ListenerSpec {
+            id: request.id,
+            port: request.port,
+            mode: request.mode,
+        };
+
+        self.state
+            .start_listener(spec, ca.cert, ca.key)
+            .await
+            .map_err(|msg| {
+                if msg.contains("already running")
+                    || msg.contains("already bound")
+                    || msg.contains("Address already in use")
+                {
+                    ListenerControlError::Conflict(msg)
+                } else if msg.contains("invalid") || msg.contains("must ") {
+                    ListenerControlError::InvalidConfig(msg)
+                } else {
+                    ListenerControlError::StartFailed(msg)
+                }
+            })
+    }
+
+    fn stop_listener(&self, id: &str) -> Result<ListenerStatus, ListenerControlError> {
+        self.state.stop_listener(id).map_err(|msg| {
+            if msg.contains("not found") {
+                ListenerControlError::NotFound(msg)
+            } else {
+                ListenerControlError::StartFailed(msg)
+            }
+        })
     }
 }

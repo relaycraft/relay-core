@@ -15,8 +15,8 @@ use relay_core_runtime::CoreState;
 #[cfg(feature = "script")]
 use relay_core_runtime::services::ScriptService;
 use relay_core_runtime::services::{
-    AuditService, FlowEventHub, FlowReadService, InterceptService, PolicyService,
-    ProxyControlService, RuleService, RuntimeStatusService,
+    AuditService, CoreListenerService, FlowEventHub, FlowReadService, InterceptService,
+    ListenerService, PolicyService, ProxyControlService, RuleService, RuntimeStatusService,
 };
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -73,6 +73,7 @@ pub struct HttpApiContext {
     pub audit: Arc<dyn AuditService>,
     pub policy: Arc<dyn PolicyService>,
     pub status: Arc<dyn RuntimeStatusService>,
+    pub listeners: Arc<dyn ListenerService>,
     /// Proxy lifecycle control. `None` for hosts that serve the API without owning a proxy
     /// lifecycle; those answer the lifecycle routes with `proxy_control_unavailable` instead of
     /// pretending to have started something.
@@ -93,6 +94,7 @@ impl HttpApiContext {
             audit: core.clone(),
             policy: core.clone(),
             status: core.clone(),
+            listeners: Arc::new(CoreListenerService::new(core.clone())),
             proxy: None,
             shutdown: None,
             #[cfg(feature = "script")]
@@ -216,6 +218,7 @@ fn build_router(ctx: Arc<HttpApiContext>, config: Arc<HttpApiConfig>) -> Router 
         .merge(routes::events::router(ctx.clone()))
         .merge(routes::policy::router(ctx.clone()))
         .merge(routes::proxy::router(ctx.clone()))
+        .merge(routes::listeners::router(ctx.clone()))
         .merge(routes::daemon::router(ctx.clone()));
 
     #[cfg(feature = "script")]

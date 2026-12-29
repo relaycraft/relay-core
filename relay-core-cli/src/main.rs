@@ -252,6 +252,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Rules { action } => {
             commands::rules::execute(action).await?;
         }
+        Commands::Listeners { action } => {
+            commands::listeners::execute(action).await?;
+        }
         #[cfg(feature = "script")]
         Commands::Scripts { action } => {
             commands::scripts::execute(action).await?;

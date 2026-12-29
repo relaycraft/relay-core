@@ -458,6 +458,11 @@ pub enum Commands {
         #[arg(long, default_value = "10")]
         top_n: usize,
     },
+    /// Manage additional forward or reverse proxy listeners on the running daemon
+    Listeners {
+        #[command(subcommand)]
+        action: ListenersAction,
+    },
 }
 
 #[cfg(any(feature = "transparent-linux", feature = "transparent-macos"))]
@@ -523,6 +528,67 @@ pub enum RulesAction {
         /// Control API base URL. Discovered from the running daemon when omitted.
         #[arg(long)]
         api_url: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ListenersAction {
+    /// List managed listeners on the running daemon
+    List {
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start an additional forward or reverse proxy listener on the running daemon
+    Start {
+        /// Unique listener identifier (e.g. api-reverse)
+        #[arg(long)]
+        id: String,
+
+        /// Loopback listen port (0 chooses an available port)
+        #[arg(short, long, default_value_t = 0)]
+        port: u16,
+
+        /// Fixed HTTP/HTTPS upstream URL for reverse proxy mode (omit for forward mode)
+        #[arg(long, value_name = "UPSTREAM_URL")]
+        reverse: Option<String>,
+
+        /// Keep the client's original Host header in reverse proxy mode
+        #[arg(long)]
+        preserve_host: bool,
+
+        /// Override path to CA certificate PEM
+        #[arg(long)]
+        ca_cert: Option<PathBuf>,
+
+        /// Override path to CA private key PEM
+        #[arg(long)]
+        ca_key: Option<PathBuf>,
+
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a managed listener by id
+    Stop {
+        /// Listener id to stop
+        id: String,
+
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
     },
 }
 

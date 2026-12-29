@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 pub mod intercept;
 pub mod lifecycle;
+pub mod listeners;
 pub mod query;
 pub mod rules;
 pub mod script;
@@ -14,6 +15,7 @@ pub mod script;
 // Re-export all public tool functions for external testing
 pub use intercept::{get_pending_intercepts, resume_flow, set_intercept};
 pub use lifecycle::{lifecycle_tool_schemas, proxy_control_hint};
+pub use listeners::{list_listeners, start_listener, stop_listener};
 pub use query::{
     clear_flows, export_har, get_flow, get_flow_rule_trace, get_metrics, replay_flow, search_flows,
 };
@@ -121,6 +123,9 @@ pub fn tool_list() -> Vec<Tool> {
         query::clear_flows_schema(),
         script::get_script_schema(),
         script::set_script_schema(),
+        listeners::list_listeners_schema(),
+        listeners::start_listener_schema(),
+        listeners::stop_listener_schema(),
     ];
 
     // Lifecycle tools come first: an agent that cannot see whether a proxy is running reads every
@@ -277,6 +282,9 @@ pub async fn dispatch(
         "clear_flows" => query::clear_flows(ctx).await,
         "get_script" => script::get_script(ctx).await,
         "set_script" => script::set_script(ctx, args).await,
+        "list_listeners" => listeners::list_listeners(ctx).await,
+        "start_listener" => listeners::start_listener(ctx, args).await,
+        "stop_listener" => listeners::stop_listener(ctx, args).await,
         other => Err(ToolError::not_found(format!("Unknown tool: {other}"))),
     }
 }

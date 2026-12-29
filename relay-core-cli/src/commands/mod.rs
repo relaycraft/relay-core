@@ -7,6 +7,7 @@ pub mod daemon;
 mod daemon_client;
 pub mod flows;
 pub mod lifecycle;
+pub mod listeners;
 pub mod metrics;
 #[cfg(any(feature = "transparent-linux", feature = "transparent-macos"))]
 pub mod proxy;

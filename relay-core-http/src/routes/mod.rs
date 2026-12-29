@@ -2,6 +2,7 @@ pub mod daemon;
 pub mod events;
 pub mod flows;
 pub mod intercepts;
+pub mod listeners;
 pub mod metrics;
 pub mod policy;
 pub mod proxy;

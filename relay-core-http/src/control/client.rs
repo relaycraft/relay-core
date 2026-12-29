@@ -8,7 +8,9 @@ use crate::control::manifest::{
     CONTROL_API_VERSION, DaemonManifest, Discovery, discover, process_alive, remove_manifest,
 };
 use relay_core_runtime::RuntimeLifecycle;
-use relay_core_runtime::services::{ProxyStartOutcome, ProxyStartRequest, ProxyStopOutcome};
+use relay_core_runtime::services::{
+    ListenerStartRequest, ListenerStatus, ProxyStartOutcome, ProxyStartRequest, ProxyStopOutcome,
+};
 use serde::de::DeserializeOwned;
 use std::path::Path;
 use std::time::Duration;
@@ -128,6 +130,10 @@ impl ControlClient {
         self.send(request, path).await
     }
 
+    async fn delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ControlClientError> {
+        self.send(self.http.delete(self.url(path)), path).await
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)
     }
@@ -219,6 +225,21 @@ impl ControlClient {
     pub async fn proxy_stop(&self) -> Result<ProxyStopOutcome, ControlClientError> {
         let empty: Option<&()> = None;
         self.post_json("/api/v1/proxy/stop", empty).await
+    }
+
+    pub async fn listeners(&self) -> Result<Vec<ListenerStatus>, ControlClientError> {
+        self.get_json("/api/v1/listeners").await
+    }
+
+    pub async fn start_listener(
+        &self,
+        request: &ListenerStartRequest,
+    ) -> Result<ListenerStatus, ControlClientError> {
+        self.post_json("/api/v1/listeners", Some(request)).await
+    }
+
+    pub async fn stop_listener(&self, id: &str) -> Result<ListenerStatus, ControlClientError> {
+        self.delete_json(&format!("/api/v1/listeners/{id}")).await
     }
 
     /// The most recent lifecycle changes, newest last.
