@@ -1,8 +1,8 @@
-import { createSignal, createEffect, Show } from 'solid-js';
+import { createSignal, createEffect, Show, For } from 'solid-js';
 import { store } from '@/lib/store';
-import { getPolicy, patchPolicy } from '@/lib/api';
+import { getPolicy, patchPolicy, listListeners, startListener, stopListener } from '@/lib/api';
 import { showTunnels, setShowTunnels } from '@/lib/tunnels';
-import type { ProxyPolicy } from '@/types/api';
+import type { ListenerStatus, ProxyPolicy } from '@/types/api';
 import { verificationIsInsecure, verificationLabel } from '@/lib/policy';
 
 /** Bytes the way a person reads them: `10485760 bytes` is `10 MiB`. */
@@ -34,11 +34,76 @@ export default function SettingsView() {
   const [saved, setSaved] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
 
+  // Managed listeners (forward & HTTP/HTTPS reverse proxy)
+  const [listeners, setListeners] = createSignal<ListenerStatus[]>([]);
+  const [listenerId, setListenerId] = createSignal('api-rev');
+  const [listenerPort, setListenerPort] = createSignal('8443');
+  const [listenerUpstream, setListenerUpstream] = createSignal('http://127.0.0.1:3000');
+  const [listenerTls, setListenerTls] = createSignal(false);
+  const [listenerTlsDomain, setListenerTlsDomain] = createSignal('localhost');
+  const [listenerPreserveHost, setListenerPreserveHost] = createSignal(false);
+  const [listenerBusy, setListenerBusy] = createSignal(false);
+  const [listenerMsg, setListenerMsg] = createSignal('');
+
   createEffect(() => {
     if (store.state.activeView === 'settings') {
       void loadPolicy();
+      void refreshListeners();
     }
   });
+
+  async function refreshListeners() {
+    try {
+      setListeners(await listListeners());
+    } catch (e: unknown) {
+      setListenerMsg(`Failed to load listeners: ${String(e)}`);
+    }
+  }
+
+  async function handleStartReverseListener(e: Event) {
+    e.preventDefault();
+    setListenerBusy(true);
+    setListenerMsg('');
+    try {
+      const port = Number.parseInt(listenerPort(), 10);
+      if (!Number.isFinite(port) || port < 0 || port > 65535) {
+        throw new Error('Port must be between 0 and 65535');
+      }
+      const created = await startListener({
+        id: listenerId().trim() || `rev-${Date.now()}`,
+        port,
+        mode: {
+          type: 'reverse',
+          upstream: listenerUpstream().trim(),
+          preserve_host: listenerPreserveHost(),
+          tls: listenerTls(),
+          tls_domain: listenerTls() ? listenerTlsDomain().trim() || 'localhost' : undefined,
+        },
+      });
+      setListenerMsg(
+        `Started ${created.id} on :${created.port} (${listenerTls() ? 'HTTPS' : 'HTTP'} reverse)`,
+      );
+      await refreshListeners();
+    } catch (err: unknown) {
+      setListenerMsg(`Error: ${String(err)}`);
+    } finally {
+      setListenerBusy(false);
+    }
+  }
+
+  async function handleStopListener(id: string) {
+    setListenerBusy(true);
+    setListenerMsg('');
+    try {
+      await stopListener(id);
+      setListenerMsg(`Stopped listener ${id}`);
+      await refreshListeners();
+    } catch (err: unknown) {
+      setListenerMsg(`Error: ${String(err)}`);
+    } finally {
+      setListenerBusy(false);
+    }
+  }
 
   async function loadPolicy() {
     setLoading(true);
@@ -167,6 +232,12 @@ export default function SettingsView() {
                   <span class={verificationIsInsecure(p()) ? 'text-error font-bold' : ''}>
                     {verificationLabel(p())}
                   </span>
+                  <span class="text-text-dim">Upstream mTLS certs</span>
+                  <span>
+                    {(p().upstream_tls?.client_certs?.length ?? 0) > 0
+                      ? `${p().upstream_tls!.client_certs!.length} host rule(s)`
+                      : 'none'}
+                  </span>
                 </div>
                 <Show when={p().upstream_tls?.verification.mode === 'insecure'}>
                   <p class="px-3 pb-3 text-error text-[12px]">
@@ -194,6 +265,156 @@ export default function SettingsView() {
                   <span>{p().transparent_enabled ? 'enabled' : 'disabled'}</span>
                   <span class="text-text-dim">Upstream</span>
                   <span>{p().upstream?.proxy_url ?? 'none'}</span>
+                </div>
+              </section>
+
+              <section class="border border-border/60 rounded-md overflow-hidden">
+                <div class="flex items-center justify-between px-2 py-1 bg-surface-alt border-b border-border/60">
+                  <h3 class="text-[12px] font-bold text-text-dim uppercase tracking-wide">
+                    Managed Listeners
+                  </h3>
+                  <button
+                    type="button"
+                    class="text-[11px] text-accent hover:underline"
+                    onClick={() => void refreshListeners()}
+                  >
+                    Refresh
+                  </button>
+                </div>
+                <div class="p-3 space-y-3">
+                  <Show
+                    when={listeners().length > 0}
+                    fallback={
+                      <p class="text-text-dim text-[12px]">
+                        No managed reverse/forward listeners running. Start one below to expose an
+                        HTTP or HTTPS reverse proxy alongside the primary proxy.
+                      </p>
+                    }
+                  >
+                    <div class="divide-y divide-border/40 border border-border/50 rounded">
+                      <For each={listeners()}>
+                        {(item) => (
+                          <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[12px]">
+                            <div class="min-w-0">
+                              <span class="font-mono font-semibold text-text">{item.id}</span>
+                              <span class="mx-1.5 text-text-dim">:{item.port}</span>
+                              <span
+                                class={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  item.state === 'running'
+                                    ? 'bg-success/15 text-success'
+                                    : 'bg-surface-alt text-text-dim'
+                                }`}
+                              >
+                                {item.state}
+                              </span>
+                              <Show when={item.mode.type === 'reverse'}>
+                                {(() => {
+                                  const rev = item.mode as Extract<
+                                    ListenerStatus['mode'],
+                                    { type: 'reverse' }
+                                  >;
+                                  return (
+                                    <span class="ml-1.5 font-mono text-text-dim">
+                                      {rev.tls ? 'HTTPS' : 'HTTP'} → {rev.upstream}
+                                    </span>
+                                  );
+                                })()}
+                              </Show>
+                            </div>
+                            <Show when={item.state === 'running'}>
+                              <button
+                                type="button"
+                                disabled={listenerBusy()}
+                                class="px-2 py-0.5 rounded border border-error/40 text-error hover:bg-error/10 text-[11px]"
+                                onClick={() => void handleStopListener(item.id)}
+                              >
+                                Stop
+                              </button>
+                            </Show>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+
+                  <form
+                    onSubmit={(e) => void handleStartReverseListener(e)}
+                    class="grid grid-cols-2 gap-2 pt-2 border-t border-border/40 text-[12px]"
+                  >
+                    <label class="space-y-0.5">
+                      <span class="text-text-dim">Listener ID</span>
+                      <input
+                        type="text"
+                        value={listenerId()}
+                        onInput={(e) => setListenerId(e.currentTarget.value)}
+                        class="w-full px-2 py-1 rounded bg-surface border border-border font-mono"
+                        placeholder="api-rev"
+                      />
+                    </label>
+                    <label class="space-y-0.5">
+                      <span class="text-text-dim">Port (0 = auto)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max="65535"
+                        value={listenerPort()}
+                        onInput={(e) => setListenerPort(e.currentTarget.value)}
+                        class="w-full px-2 py-1 rounded bg-surface border border-border font-mono"
+                      />
+                    </label>
+                    <label class="col-span-2 space-y-0.5">
+                      <span class="text-text-dim">Reverse upstream URL</span>
+                      <input
+                        type="text"
+                        value={listenerUpstream()}
+                        onInput={(e) => setListenerUpstream(e.currentTarget.value)}
+                        class="w-full px-2 py-1 rounded bg-surface border border-border font-mono"
+                        placeholder="http://127.0.0.1:3000"
+                      />
+                    </label>
+                    <label class="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        class="accent-accent w-3.5 h-3.5"
+                        checked={listenerTls()}
+                        onChange={(e) => setListenerTls(e.currentTarget.checked)}
+                      />
+                      <span>Inbound HTTPS (Auto-CA)</span>
+                    </label>
+                    <label class="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        class="accent-accent w-3.5 h-3.5"
+                        checked={listenerPreserveHost()}
+                        onChange={(e) => setListenerPreserveHost(e.currentTarget.checked)}
+                      />
+                      <span>Preserve Host header</span>
+                    </label>
+                    <Show when={listenerTls()}>
+                      <label class="col-span-2 space-y-0.5">
+                        <span class="text-text-dim">TLS certificate domain</span>
+                        <input
+                          type="text"
+                          value={listenerTlsDomain()}
+                          onInput={(e) => setListenerTlsDomain(e.currentTarget.value)}
+                          class="w-full px-2 py-1 rounded bg-surface border border-border font-mono"
+                          placeholder="localhost"
+                        />
+                      </label>
+                    </Show>
+                    <div class="col-span-2 flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={listenerBusy()}
+                        class="px-3 py-1 rounded bg-accent/20 text-accent font-semibold hover:bg-accent/30 disabled:opacity-50"
+                      >
+                        Start Reverse Listener
+                      </button>
+                      <Show when={listenerMsg()}>
+                        <span class="text-text-dim text-[11px]">{listenerMsg()}</span>
+                      </Show>
+                    </div>
+                  </form>
                 </div>
               </section>
 

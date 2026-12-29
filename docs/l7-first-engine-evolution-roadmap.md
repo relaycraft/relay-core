@@ -472,7 +472,7 @@ RelayCore 已有 header/body 分阶段 interceptor、TapBody、规则和脚本�
 
 ### 可演进（E）
 
-- 按 host 选择 mTLS client certificate
+- ✅ **按 host 选择 mTLS client certificate**（2026-12-30）：`UpstreamTlsPolicy.client_certs`（精确/通配符 host + PEM 链/私钥），入库前同步校验并在 `TlsTransport` 按目标 host 选择 `ClientConfig`，已有 `WebPkiClientVerifier` 真实线路 E2E（`upstream_tls_policy_test.rs`）。
 - JA3/JA4 等 TLS fingerprint metadata
 - session resumption
 - 证书 pinning 诊断
@@ -689,9 +689,9 @@ RelayCore 已有 header/body 分阶段 interceptor、TapBody、规则和脚本�
 1. SSE
 2. gRPC framing
 3. Protobuf descriptor-aware decode/re-encode
-4. GraphQL
-5. MessagePack/CBOR
-6. Socket.IO
+4. ✅ GraphQL（2026-12-29）
+5. ✅ MessagePack/CBOR（2026-12-30，零依赖有界深度/条目解码器）
+6. ✅ Socket.IO（2026-12-30，Engine.IO v3/v4 + Socket.IO v4/v5 WebSocket 帧解码）
 7. MQTT
 8. 图片/音视频/压缩包 metadata
 9. 用户自定义 codec
@@ -873,12 +873,12 @@ AI/MCP 是 RelayCore 的差异化 adapter，但不能替代底层协议正确性
 > 以下时间仅表示建议的投入顺序和滚动窗口，不是版本 deadline。每个阶段以退出条件为准；未完成的必做项顺延，不为追赶日期并行铺开大量新协议。
 
 > **2026-12-30 重新评估**：Phase A 退出条件已全部关闭（含 `BodyObservation::Off` 零拷贝与 serde 默认对齐，并修复 `BodyObservation::Full` 下未 poll `TapBody` drop 覆盖已录响应体的竞态）；
-> Phase B 的 L7 基线核心全部完成（H2/WS/SSE/SNI/ALPN/TLS 策略 + **HTTP/HTTPS 入站 Reverse 模式与多监听共存**，决策 0015，含 AutoCa/CustomPem 与 HTTP/MCP/CLI 全栈控制面），
+> Phase B 的 L7 基线核心全部完成（H2/WS/SSE/SNI/ALPN/TLS 策略 + **按 host 出站 mTLS 客户端证书** + **HTTP/HTTPS 入站 Reverse 模式与多监听共存**，决策 0015，含 AutoCa/CustomPem 与 HTTP/MCP/CLI/WebUI 全栈控制面），
 > 剩余透明捕获三平台内核级 E2E；
 > Phase C 已交付：gRPC framing + `.proto` 读时解码、rule trace、codec registry、HAR 共享信封、MCP 幂等键、
-> **读时语义内容检查器**（GraphQL/JSON/XML/form/multipart/gRPC/hex，零热路径开销，HTTP/MCP/WebUI 三端贯通）、
+> **读时语义内容检查器**（GraphQL/JSON/MessagePack/CBOR/XML/form/multipart/gRPC/Socket.IO/hex，零热路径开销，HTTP/MCP/WebUI 三端贯通）、
 > **规则干跑 before/after mutation diff**（HTTP/MCP/WebUI TraceView）、**带 TTL 自动回滚的临时规则事务**（HTTP/MCP/WebUI RulesView）、
-> **Server-side Response Replay**（HTTP/MCP/WebUI + 线路 E2E）与**可复现 seed 抖动/概率故障/截断响应体注入**（MCP 32 个工具）；Phase D 未启动。
+> **Server-side Response Replay**（HTTP/MCP/WebUI + 线路 E2E）、**可复现 seed 抖动/概率故障/截断响应体注入**（MCP 32 个工具）与 **`GET /api/v1/openapi.json` OpenAPI 3.1 规范端点**；Phase D 未启动。
 > 高改造项（TUN/SOCKS/DNS、HTTP/3）维持延后，理由见 §24.11。
 
 ### Phase A — 近期架构关口（0–8 周）

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { formatSemanticJson, hasRichSemanticView, semanticBadgeLabel } from './semanticView';
+import {
+  formatSemanticJson,
+  hasRichSemanticView,
+  semanticBadgeLabel,
+  socketIoBadgeLabel,
+} from './semanticView';
 import type { BodyInspection } from '@/types/api';
 
 function baseInspection(content: BodyInspection['content']): BodyInspection {
@@ -83,5 +88,30 @@ describe('semanticView helpers', () => {
 
   it('formats JSON safely', () => {
     expect(formatSemanticJson({ ok: true })).toContain('"ok": true');
+  });
+
+  it('recognizes MessagePack, CBOR, and Socket.IO semantic views', () => {
+    expect(
+      hasRichSemanticView(baseInspection({ kind: 'message_pack', value: { a: 1 }, root_type: 'object' })),
+    ).toBe(true);
+    expect(
+      hasRichSemanticView(baseInspection({ kind: 'cbor', value: [1, 2], root_type: 'array' })),
+    ).toBe(true);
+    expect(semanticBadgeLabel({ kind: 'message_pack', value: {}, root_type: 'object' })).toBe(
+      'MessagePack · object',
+    );
+    expect(semanticBadgeLabel({ kind: 'cbor', value: [], root_type: 'array' })).toBe(
+      'CBOR · array',
+    );
+    expect(
+      socketIoBadgeLabel({
+        engine_type: 'message',
+        packet_type: 'event',
+        namespace: '/chat',
+        ack_id: 12,
+        event_name: 'msg',
+      }),
+    ).toBe('Socket.IO event /chat "msg" #12');
+    expect(socketIoBadgeLabel({ engine_type: 'ping' })).toBe('Engine.IO · ping');
   });
 });

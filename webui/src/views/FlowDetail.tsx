@@ -5,7 +5,12 @@ import { buildCurlCommand } from '@/lib/flowActions';
 import { flowTrace } from '@/lib/flowTrace';
 import { grpcOutcome } from '@/lib/flowSummary';
 import { summarizeMutationDiff } from '@/lib/ruleDiff';
-import { formatSemanticJson, hasRichSemanticView, semanticBadgeLabel } from '@/lib/semanticView';
+import {
+  formatSemanticJson,
+  hasRichSemanticView,
+  semanticBadgeLabel,
+  socketIoBadgeLabel,
+} from '@/lib/semanticView';
 import { store } from '@/lib/store';
 import type { Flow, HttpLayer, HttpResponse, BodyData, BodyInspection, FlowInspection, FlowMutationDiff } from '@/types/api';
 import { parseSseEvent, selectSseEvents, type SseEventRecord } from '@/lib/sseEvents';
@@ -81,11 +86,11 @@ export default function FlowDetail(props: { flowId: string }) {
     ({ id }) => getFlow(id),
   );
 
-  // Read-time semantic body inspection (GraphQL / Form / Multipart / XML / binary metadata).
-  // Only fetched when the Payload tab is open so browsing Headers stays zero-overhead.
+  // Read-time semantic inspection (GraphQL / MessagePack / CBOR / Form / Multipart / XML / Socket.IO).
+  // Only fetched when Payload or Messages tab is open so browsing Headers stays zero-overhead.
   const [inspection] = createResource(
     () =>
-      activeTab() === 'payload'
+      activeTab() === 'payload' || activeTab() === 'messages'
         ? { id: props.flowId, gen: store.state.flowDetailGeneration }
         : null,
     ({ id }) => inspectFlow(id).catch(() => null),
@@ -286,7 +291,10 @@ export default function FlowDetail(props: { flowId: string }) {
                   <TimingView flow={current()} />
                 </Match>
                 <Match when={activeTab() === 'messages'}>
-                  <MessagesView flow={current()} />
+                  <MessagesView
+                    flow={current()}
+                    inspection={inspection()?.flow_id === props.flowId ? inspection() : null}
+                  />
                 </Match>
                 <Match when={activeTab() === 'trace'}>
                   <TraceView flow={current()} />
@@ -644,6 +652,20 @@ function SemanticBodyPanel(props: { inspection: BodyInspection }) {
           })()}
         </Match>
 
+        <Match when={c().kind === 'message_pack' || c().kind === 'cbor'}>
+          {(() => {
+            const decoded = c() as Extract<
+              BodyInspection['content'],
+              { kind: 'message_pack' | 'cbor' }
+            >;
+            return (
+              <pre class="p-2 rounded bg-surface border border-border/50 font-mono text-[12px] whitespace-pre-wrap break-all">
+                {formatSemanticJson(decoded.value)}
+              </pre>
+            );
+          })()}
+        </Match>
+
         <Match when={c().kind === 'xml'}>
           {(() => {
             const xml = c() as Extract<BodyInspection['content'], { kind: 'xml' }>;
@@ -858,15 +880,23 @@ function TimingView(props: { flow: Flow }) {
   );
 }
 
-function MessagesView(props: { flow: Flow }) {
+function MessagesView(props: { flow: Flow; inspection: FlowInspection | null | undefined }) {
   // The layer check is reactive too: an early `return` in a component body is a decision made once, at
   // mount, and this pane has to follow the flow it was opened on. A WebSocket's messages arrive over
   // the whole life of the connection, which is the case this view exists for.
-  type Message = { opcode: string; direction: string; content: BodyData };
+  type Message = { id?: string; opcode: string; direction: string; content: BodyData };
   const messages = (): Message[] =>
     props.flow.layer.type === 'WebSocket'
       ? (((props.flow.layer as { data: { messages?: unknown[] } }).data?.messages ?? []) as Message[])
       : [];
+
+  const inspectedById = createMemo(() => {
+    const map = new Map<string, NonNullable<FlowInspection['websocket_messages']>[number]>();
+    for (const item of props.inspection?.websocket_messages ?? []) {
+      map.set(item.message_id, item);
+    }
+    return map;
+  });
 
   // A proxied event stream is the other thing that produces messages, and it has two sources, for
   // two different questions. While the stream is *open* the engine pushes each event as it parses it
@@ -921,17 +951,76 @@ function MessagesView(props: { flow: Flow }) {
       <Show when={props.flow.layer.type === 'WebSocket'}>
         <div class="text-xs">
           <For each={messages()}>
-            {(msg) => (
-              <div class="flex items-start gap-2 py-1 border-b border-border/20 text-[13px]">
-                <span
-                  class={`w-12 shrink-0 ${msg.direction === 'ClientToServer' ? 'text-accent' : 'text-warn'}`}
-                >
-                  {msg.direction === 'ClientToServer' ? '→' : '←'}
-                </span>
-                <span class="w-12 shrink-0 text-text-dim">{msg.opcode}</span>
-                <pre class="flex-1 whitespace-pre-wrap break-all text-text">{msg.content?.content?.slice(0, 500) ?? ''}</pre>
-              </div>
-            )}
+            {(msg) => {
+              const decoded = () => (msg.id ? inspectedById().get(msg.id) : undefined);
+              return (
+                <div class="flex items-start gap-2 py-1 border-b border-border/20 text-[13px]">
+                  <span
+                    class={`w-12 shrink-0 ${msg.direction === 'ClientToServer' ? 'text-accent' : 'text-warn'}`}
+                  >
+                    {msg.direction === 'ClientToServer' ? '→' : '←'}
+                  </span>
+                  <span class="w-12 shrink-0 text-text-dim">{msg.opcode}</span>
+                  <div class="flex-1 min-w-0 space-y-1">
+                    <Show when={decoded()?.content.kind === 'socket_io'}>
+                      {(() => {
+                        const content = decoded()!.content as Extract<
+                          NonNullable<FlowInspection['websocket_messages']>[number]['content'],
+                          { kind: 'socket_io' }
+                        >;
+                        return (
+                          <div class="space-y-1">
+                            <span class="inline-block px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[11px] font-semibold">
+                              {socketIoBadgeLabel(content.packet)}
+                            </span>
+                            <Show when={content.packet.data != null}>
+                              <pre class="whitespace-pre-wrap break-all font-mono text-[12px] text-text">
+                                {formatSemanticJson(content.packet.data)}
+                              </pre>
+                            </Show>
+                          </div>
+                        );
+                      })()}
+                    </Show>
+                    <Show
+                      when={
+                        decoded()?.content.kind === 'message_pack' ||
+                        decoded()?.content.kind === 'cbor'
+                      }
+                    >
+                      {(() => {
+                        const content = decoded()!.content as Extract<
+                          NonNullable<FlowInspection['websocket_messages']>[number]['content'],
+                          { kind: 'message_pack' | 'cbor' }
+                        >;
+                        return (
+                          <div class="space-y-1">
+                            <span class="inline-block px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[11px] font-semibold">
+                              {content.kind === 'message_pack' ? 'MessagePack' : 'CBOR'} ·{' '}
+                              {content.root_type}
+                            </span>
+                            <pre class="whitespace-pre-wrap break-all font-mono text-[12px] text-text">
+                              {formatSemanticJson(content.value)}
+                            </pre>
+                          </div>
+                        );
+                      })()}
+                    </Show>
+                    <Show
+                      when={
+                        decoded()?.content.kind !== 'socket_io' &&
+                        decoded()?.content.kind !== 'message_pack' &&
+                        decoded()?.content.kind !== 'cbor'
+                      }
+                    >
+                      <pre class="whitespace-pre-wrap break-all text-text">
+                        {msg.content?.content?.slice(0, 500) ?? ''}
+                      </pre>
+                    </Show>
+                  </div>
+                </div>
+              );
+            }}
           </For>
         </div>
       </Show>

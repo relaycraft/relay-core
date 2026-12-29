@@ -89,6 +89,8 @@ export type InspectedContent =
       extensions?: unknown;
     }
   | { kind: 'json'; value: unknown; root_type: string }
+  | { kind: 'message_pack'; value: unknown; root_type: string }
+  | { kind: 'cbor'; value: unknown; root_type: string }
   | { kind: 'form_url_encoded'; fields: FormField[]; total_fields: number; truncated: boolean }
   | { kind: 'multipart'; boundary: string; parts: MultipartPart[]; total_parts: number; truncated: boolean }
   | { kind: 'xml'; root_tag?: string | null; declaration?: string | null; text: string; truncated: boolean }
@@ -111,10 +113,45 @@ export interface BodyInspection {
   parse_error?: string | null;
 }
 
+export interface SocketIoPacket {
+  engine_type: string;
+  packet_type?: string | null;
+  namespace?: string | null;
+  ack_id?: number | null;
+  attachments?: number | null;
+  event_name?: string | null;
+  data?: unknown;
+}
+
+export type InspectedWebSocketContent =
+  | { kind: 'socket_io'; packet: SocketIoPacket }
+  | { kind: 'json'; value: unknown; root_type: string }
+  | { kind: 'message_pack'; value: unknown; root_type: string }
+  | { kind: 'cbor'; value: unknown; root_type: string }
+  | { kind: 'text'; text: string; line_count: number; truncated: boolean }
+  | {
+      kind: 'binary';
+      hex_preview: string;
+      preview_bytes: number;
+      total_bytes: number;
+      base64_preview?: string | null;
+      truncated: boolean;
+    };
+
+export interface InspectedWebSocketMessage {
+  message_id: string;
+  direction: 'ClientToServer' | 'ServerToClient';
+  opcode: string;
+  size: number;
+  content: InspectedWebSocketContent;
+  parse_error?: string | null;
+}
+
 export interface FlowInspection {
   flow_id: string;
   request?: BodyInspection | null;
   response?: BodyInspection | null;
+  websocket_messages?: InspectedWebSocketMessage[];
 }
 
 export interface HeaderChange {
@@ -521,11 +558,44 @@ export interface UpstreamProxyConfig {
   fail_open: boolean;
 }
 
+export interface ClientCertRule {
+  host: string;
+  cert_path: string;
+  key_path: string;
+}
+
 export interface UpstreamTlsPolicy {
   verification:
     | { mode: 'native_roots' }
     | { mode: 'custom_ca'; path: string }
     | { mode: 'insecure'; reason: string };
+  client_certs?: ClientCertRule[];
+}
+
+export type ListenerMode =
+  | { type: 'forward' }
+  | {
+      type: 'reverse';
+      upstream: string;
+      preserve_host?: boolean;
+      tls?: boolean;
+      tls_domain?: string;
+      tls_cert?: string;
+      tls_key?: string;
+    };
+
+export interface ListenerStartRequest {
+  id: string;
+  port: number;
+  mode: ListenerMode;
+}
+
+export interface ListenerStatus {
+  id: string;
+  port: number;
+  mode: ListenerMode;
+  state: 'running' | 'stopped' | 'failed';
+  error?: string | null;
 }
 
 export interface ProxyPolicy {

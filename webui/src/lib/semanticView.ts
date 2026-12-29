@@ -1,4 +1,4 @@
-import type { BodyInspection, InspectedContent } from '@/types/api';
+import type { BodyInspection, InspectedContent, SocketIoPacket } from '@/types/api';
 
 /**
  * Whether a core semantic inspection adds structured information beyond the raw JSON/Text/Hex
@@ -12,6 +12,8 @@ export function hasRichSemanticView(inspection: BodyInspection | null | undefine
   switch (inspection.content.kind) {
     case 'graphql_request':
     case 'graphql_response':
+    case 'message_pack':
+    case 'cbor':
     case 'form_url_encoded':
     case 'multipart':
     case 'xml':
@@ -46,6 +48,10 @@ export function semanticBadgeLabel(content: InspectedContent): string {
       return content.root_tag ? `XML · <${content.root_tag}>` : 'XML';
     case 'json':
       return `JSON · ${content.root_type}`;
+    case 'message_pack':
+      return `MessagePack · ${content.root_type}`;
+    case 'cbor':
+      return `CBOR · ${content.root_type}`;
     case 'grpc':
       return `gRPC · ${content.body.messages.length} message${content.body.messages.length === 1 ? '' : 's'}`;
     case 'binary':
@@ -55,6 +61,24 @@ export function semanticBadgeLabel(content: InspectedContent): string {
     case 'empty':
       return 'Empty';
   }
+}
+
+/** Concise badge summarizing a decoded Engine.IO / Socket.IO packet. */
+export function socketIoBadgeLabel(packet: SocketIoPacket): string {
+  if (packet.engine_type !== 'message') {
+    return `Engine.IO · ${packet.engine_type}`;
+  }
+  const parts = [`Socket.IO ${packet.packet_type ?? 'message'}`];
+  if (packet.namespace && packet.namespace !== '/') {
+    parts.push(packet.namespace);
+  }
+  if (packet.event_name) {
+    parts.push(`"${packet.event_name}"`);
+  }
+  if (packet.ack_id != null) {
+    parts.push(`#${packet.ack_id}`);
+  }
+  return parts.join(' ');
 }
 
 /** Safely pretty-print arbitrary JSON values from semantic inspection without throwing. */

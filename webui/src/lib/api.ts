@@ -173,6 +173,26 @@ export function patchPolicy(patch: ProxyPolicyPatch): Promise<ProxyPolicy> {
   });
 }
 
+// Managed Listeners
+export function listListeners(): Promise<import('@/types/api').ListenerStatus[]> {
+  return request(`${BASE}/listeners`);
+}
+
+export function startListener(
+  spec: import('@/types/api').ListenerStartRequest,
+): Promise<import('@/types/api').ListenerStatus> {
+  return request(`${BASE}/listeners`, {
+    method: 'POST',
+    body: JSON.stringify(spec),
+  });
+}
+
+export function stopListener(id: string): Promise<import('@/types/api').ListenerStatus> {
+  return request(`${BASE}/listeners/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
 // Audit
 export function getAudit(query?: Record<string, string>): Promise<CoreAuditSnapshot> {
   const qs = query ? new URLSearchParams(query) : '';
