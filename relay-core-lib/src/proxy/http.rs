@@ -406,6 +406,13 @@ fn spawn_observed_body_reporter(
 ) {
     tokio::spawn(async move {
         while let Some(observed) = rx.recv().await {
+            // Do not emit an empty HttpBody update: a TapBody dropped before polling (for example
+            // when a response body is already buffered onto Flow or replaced by a rule) observes
+            // 0 bytes, and sending an empty update would race with FlowUpdate::Full and wipe out
+            // the recorded body in FlowStore.
+            if observed.total_bytes == 0 && observed.bytes.is_empty() {
+                continue;
+            }
             let (encoding, content, grpc) = crate::proxy::body_codec::process_body_with_framing(
                 &observed.bytes,
                 &observed.headers,
@@ -964,7 +971,15 @@ where
     // A `text/event-stream` response is parsed as it streams (roadmap §7.2): the events are pushed
     // as they complete, rather than making a reader wait for a body that may never end. Every other
     // content type skips the parser entirely.
-    let tap_res_body = if observe_body {
+    //
+    // When Phase 3 already materialized the response body onto `flow` (e.g. `BodyObservation::Full`
+    // or a body-stage rule), do not install a second capturing tap that would be dropped unpolled
+    // when the buffered body is reframed below.
+    let response_body_already_captured = matches!(
+        &flow.layer,
+        Layer::Http(http) if http.response.as_ref().and_then(|r| r.body.as_ref()).is_some()
+    );
+    let tap_res_body = if observe_body && !response_body_already_captured {
         TapBody::new(
             res_body,
             flow.id.to_string(),
