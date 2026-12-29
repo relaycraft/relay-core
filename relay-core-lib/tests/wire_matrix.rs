@@ -2101,7 +2101,11 @@ async fn run_case_capturing_updates() -> Vec<FlowUpdate> {
     let interceptor: Arc<dyn Interceptor> = Arc::new(MutateInterceptor { phase: Phase::None });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
 
     tokio::spawn(async move {
         let _ = start_proxy(
@@ -2182,7 +2186,11 @@ async fn wire_matrix_failed_flow_records_its_end_time() {
     let interceptor: Arc<dyn Interceptor> = Arc::new(MutateInterceptor { phase: Phase::None });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
     tokio::spawn(async move {
         let _ = start_proxy(
             source,
@@ -2276,7 +2284,11 @@ async fn wire_matrix_dropped_exchange_is_not_reported_as_completed() {
     });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
 
     tokio::spawn(async move {
         let _ = start_proxy(
@@ -2522,7 +2534,11 @@ async fn wire_matrix_ws_session_end_reaches_consumers() {
     let interceptor: Arc<dyn Interceptor> = Arc::new(MutateInterceptor { phase: Phase::None });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
 
     tokio::spawn(async move {
         let _ = start_proxy(
@@ -2638,7 +2654,11 @@ async fn wire_matrix_failed_ws_handshake_is_recorded() {
     let interceptor: Arc<dyn Interceptor> = Arc::new(MutateInterceptor { phase: Phase::None });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
 
     tokio::spawn(async move {
         let _ = start_proxy(
@@ -2911,7 +2931,11 @@ async fn wire_matrix_h2c_ingress_is_captured_and_forwarded() {
     });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
 
     tokio::spawn(async move {
         let _ = start_proxy(
@@ -3041,7 +3065,11 @@ async fn wire_matrix_h2c_inside_a_connect_tunnel_is_captured() {
     });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
 
     tokio::spawn(async move {
         let _ = start_proxy(
@@ -3213,7 +3241,11 @@ async fn wire_matrix_h2c_upstream_is_reachable() {
     let interceptor: Arc<dyn Interceptor> = Arc::new(MutateInterceptor { phase: Phase::None });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
 
     tokio::spawn(async move {
         let _ = start_proxy(
@@ -3507,7 +3539,11 @@ async fn wire_matrix_grpc_body_is_captured_as_messages() {
     let interceptor: Arc<dyn Interceptor> = Arc::new(MutateInterceptor { phase: Phase::None });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
 
     // Drain in the background: `handle_http_request` sends with `send(..).await`, so a receiver nobody
     // reads would stall the proxy once the buffer fills.
@@ -3592,4 +3628,92 @@ async fn wire_matrix_grpc_body_is_captured_as_messages() {
     assert_eq!(response.messages[0].length, 5);
 
     conn_task.abort();
+}
+
+/// Decision 0002 / roadmap §22: `BodyObservation::Off` must actually skip body retention on the
+/// wire rather than copying up to `max_body_size` and emitting `FlowUpdate::HttpBody` or
+/// `BodyBudgetExceeded`, while the client still receives every byte untouched.
+#[tokio::test]
+async fn wire_matrix_body_observation_off_retains_no_body_and_does_not_degrade() {
+    init_crypto();
+    let upstream = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind upstream");
+    let upstream_addr = upstream.local_addr().expect("upstream addr");
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = upstream.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello-stream",
+                )
+                .await;
+        }
+    });
+
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind proxy");
+    let proxy_port = listener.local_addr().expect("proxy addr").port();
+
+    let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Off,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
+
+    tokio::spawn(async move {
+        let _ = start_proxy(
+            TcpCaptureSource::new(listener),
+            flow_tx,
+            Arc::new(MutateInterceptor { phase: Phase::None }),
+            Arc::new(CertificateAuthority::new().expect("CA")),
+            policy_rx,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+    let mut client = tokio::net::TcpStream::connect(format!("127.0.0.1:{proxy_port}"))
+        .await
+        .expect("connect proxy");
+    let req = format!(
+        "POST http://{upstream_addr}/zero-copy HTTP/1.1\r\nHost: {upstream_addr}\r\nConnection: close\r\nContent-Length: 7\r\n\r\npayload"
+    );
+    client.write_all(req.as_bytes()).await.expect("write");
+    let mut raw = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        client.read_to_end(&mut raw),
+    )
+    .await
+    .expect("response timeout")
+    .expect("read");
+    let response = String::from_utf8_lossy(&raw);
+    assert!(
+        response.contains("hello-stream"),
+        "client must receive the full response body untouched: {response}"
+    );
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(400);
+    let mut saw_full = false;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_millis(100), flow_rx.recv()).await {
+            Ok(Some(FlowUpdate::Full(_))) => saw_full = true,
+            Ok(Some(FlowUpdate::HttpBody { direction, .. })) => {
+                panic!("BodyObservation::Off must not emit HttpBody for {direction:?}");
+            }
+            Ok(Some(FlowUpdate::BodyBudgetExceeded { direction, .. })) => {
+                panic!("BodyObservation::Off must not report BodyBudgetExceeded for {direction:?}");
+            }
+            Ok(Some(_)) | Err(_) => {}
+            Ok(None) => break,
+        }
+    }
+    assert!(saw_full, "flow metadata must still be reported");
 }

@@ -7,6 +7,7 @@ use crate::proxy::http_utils::{
     mock_to_response, parse_request_meta, update_flow_with_response_headers,
 };
 use crate::proxy::outbound::OutboundConnector;
+use crate::proxy::reverse::{REVERSE_TAG, ReverseProxyConfig, apply_reverse_target};
 use chrono::Utc;
 use data_encoding::BASE64;
 use futures_util::{SinkExt, StreamExt};
@@ -109,6 +110,7 @@ pub async fn handle_websocket_handshake<B>(
     target_addr: Option<SocketAddr>,
     loop_detector: Arc<LoopDetector>,
     tls: Option<crate::proxy::tls::TlsHandshake>,
+    reverse: Option<Arc<ReverseProxyConfig>>,
 ) -> Result<Response<HttpBody>, Infallible>
 where
     B: hyper::body::Body + Send + 'static,
@@ -116,7 +118,10 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     // 2. Parse L7 (HTTP) - Re-extract for WS
-    let meta = parse_request_meta(&req, is_mitm);
+    let mut meta = parse_request_meta(&req, is_mitm);
+    if let Some(ref rev) = reverse {
+        apply_reverse_target(&mut meta, rev);
+    }
     let policy = policy_rx.borrow().clone();
 
     // STRICT MODE CHECKS
@@ -134,6 +139,9 @@ where
         &origin,
         tls.as_ref(),
     );
+    if reverse.is_some() {
+        flow.tags.push(REVERSE_TAG.to_string());
+    }
 
     // The handshake's request head is known here, and the 101 below is this engine's answer, so both
     // stages are declared from this path rather than inferred from the flow's snapshots.

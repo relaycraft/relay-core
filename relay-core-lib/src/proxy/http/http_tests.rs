@@ -103,6 +103,7 @@ async fn test_request_timeout() {
         loop_detector,
         circuit_breaker,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -254,6 +255,7 @@ async fn test_timeout_sets_trace_timeout_type() {
         loop_detector,
         circuit_breaker,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -332,6 +334,7 @@ async fn test_circuit_breaker_sets_trace() {
         loop_detector,
         Arc::new(cb),
         None,
+        None,
     )
     .await
     .unwrap();
@@ -409,6 +412,7 @@ async fn test_throttle_wires_into_http_pipeline() {
         None,
         loop_detector,
         circuit_breaker,
+        None,
         None,
     )
     .await

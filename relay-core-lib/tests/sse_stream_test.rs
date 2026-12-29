@@ -109,7 +109,11 @@ async fn spawn_proxy() -> Proxy {
     let source = TcpCaptureSource::new(listener);
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
     let (flow_tx, flow_rx) = mpsc::channel::<FlowUpdate>(256);
-    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
+    let policy = ProxyPolicy {
+        body_observation: relay_core_api::body_plan::BodyObservation::Prefixed,
+        ..ProxyPolicy::default()
+    };
+    let (_policy_tx, policy_rx) = tokio::sync::watch::channel(policy);
 
     tokio::spawn(async move {
         let _ = start_proxy(

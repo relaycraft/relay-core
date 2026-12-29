@@ -895,6 +895,9 @@ async fn test_rule_interceptor_applies_request_header_rule() {
 #[tokio::test]
 async fn a_matching_rule_publishes_a_mutation_event() {
     let state = Arc::new(CoreState::new(None).await);
+    let mut policy = state.policy_snapshot();
+    policy.body_observation = relay_core_api::body_plan::BodyObservation::Prefixed;
+    state.update_policy(policy);
     let mut events = state.subscribe_flow_events();
 
     let rule = Rule {
@@ -944,6 +947,9 @@ async fn a_matching_rule_publishes_a_mutation_event() {
 #[tokio::test]
 async fn a_stage_that_matches_nothing_reports_only_the_evaluation() {
     let state = Arc::new(CoreState::new(None).await);
+    let mut policy = state.policy_snapshot();
+    policy.body_observation = relay_core_api::body_plan::BodyObservation::Prefixed;
+    state.update_policy(policy);
     let mut events = state.subscribe_flow_events();
 
     let rule = Rule {
@@ -1007,6 +1013,9 @@ async fn a_flow_that_recorded_its_ending_publishes_a_terminal_event() {
     init_crypto();
 
     let state = Arc::new(CoreState::new(None).await);
+    let mut policy = state.policy_snapshot();
+    policy.body_observation = relay_core_api::body_plan::BodyObservation::Prefixed;
+    state.update_policy(policy);
     let mut events = state.subscribe_flow_events();
 
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1403,6 +1412,9 @@ async fn an_exchange_declares_its_stages_and_its_body() {
     init_crypto();
 
     let state = Arc::new(CoreState::new(None).await);
+    let mut policy = state.policy_snapshot();
+    policy.body_observation = relay_core_api::body_plan::BodyObservation::Prefixed;
+    state.update_policy(policy);
     let mut events = state.subscribe_flow_events();
 
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0")

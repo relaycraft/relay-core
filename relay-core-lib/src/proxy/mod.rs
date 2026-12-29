@@ -26,6 +26,7 @@ pub mod http;
 pub mod http_utils;
 pub mod outbound;
 pub mod outbound_client;
+pub mod reverse;
 pub mod server;
 pub mod tap;
 pub mod throttle;
@@ -34,4 +35,5 @@ pub mod tunnel;
 pub mod upstream_tls;
 pub mod websocket;
 
-pub use server::start_proxy;
+pub use reverse::{ProxyMode, REVERSE_TAG, ReverseProxyConfig};
+pub use server::{start_proxy, start_proxy_with_mode};

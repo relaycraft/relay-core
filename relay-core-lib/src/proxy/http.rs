@@ -18,6 +18,7 @@ use crate::proxy::http_utils::{
     update_flow_with_response_headers,
 };
 use crate::proxy::outbound::OutboundConnector;
+use crate::proxy::reverse::{REVERSE_TAG, ReverseProxyConfig, apply_reverse_target};
 use crate::proxy::tap::ObservedBody;
 use crate::proxy::tap::TapBody;
 use crate::proxy::tunnel;
@@ -49,8 +50,15 @@ pub async fn handle_request(
     policy_rx: watch::Receiver<ProxyPolicy>,
     loop_detector: Arc<LoopDetector>,
     circuit_breaker: Arc<CircuitBreaker>,
+    reverse: Option<Arc<ReverseProxyConfig>>,
 ) -> Result<Response<HttpBody>, Infallible> {
     if req.method() == Method::CONNECT {
+        if reverse.is_some() {
+            return Ok(create_error_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "CONNECT is not supported on a reverse proxy listener",
+            ));
+        }
         // Handle CONNECT (HTTPS Tunnel)
         // Extract host from authority
         let host = if let Some(authority) = req.uri().authority() {
@@ -191,6 +199,7 @@ pub async fn handle_request(
         loop_detector,
         circuit_breaker,
         None,
+        reverse,
     )
     .await
 }
@@ -441,6 +450,7 @@ pub(crate) async fn handle_http_request<B>(
     loop_detector: Arc<LoopDetector>,
     circuit_breaker: Arc<CircuitBreaker>,
     tls: Option<crate::proxy::tls::TlsHandshake>,
+    reverse: Option<Arc<ReverseProxyConfig>>,
 ) -> Result<Response<HttpBody>, Infallible>
 where
     B: Body + Send + Sync + Unpin + 'static,
@@ -462,7 +472,10 @@ where
     };
 
     // Create Flow
-    let meta = parse_request_meta(&req, is_mitm);
+    let mut meta = parse_request_meta(&req, is_mitm);
+    if let Some(ref rev) = reverse {
+        apply_reverse_target(&mut meta, rev);
+    }
 
     // Note: We don't read body here for streaming support
     let mut flow = create_initial_flow(
@@ -474,6 +487,9 @@ where
         &origin,
         tls.as_ref(),
     );
+    if reverse.is_some() {
+        flow.tags.push(REVERSE_TAG.to_string());
+    }
 
     // P1a: Mark budget exceeded for oversized requests
     if request_budget_exceeded {
@@ -498,6 +514,7 @@ where
             target_addr,
             loop_detector,
             tls.clone(),
+            reverse,
         )
         .await;
     }
@@ -565,18 +582,34 @@ where
         vec![]
     };
 
-    let (observed_tx, observed_rx) = tokio::sync::mpsc::unbounded_channel::<ObservedBody>();
-    spawn_observed_body_reporter(observed_rx, on_flow.clone());
+    let observe_body = policy.body_observation != relay_core_api::body_plan::BodyObservation::Off;
+    let observed_tx = if observe_body {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<ObservedBody>();
+        spawn_observed_body_reporter(rx, on_flow.clone());
+        Some(tx)
+    } else {
+        None
+    };
 
-    let tap_body = TapBody::new(
-        body,
-        flow.id.to_string(),
-        on_flow.clone(),
-        Direction::ClientToServer,
-        policy.max_body_size,
-        req_headers,
-        Some(observed_tx.clone()),
-    );
+    let tap_body = if observe_body {
+        TapBody::new(
+            body,
+            flow.id.to_string(),
+            on_flow.clone(),
+            Direction::ClientToServer,
+            policy.max_body_size,
+            req_headers,
+            observed_tx.clone(),
+        )
+    } else {
+        TapBody::new_passthrough(
+            body,
+            flow.id.to_string(),
+            on_flow.clone(),
+            Direction::ClientToServer,
+            req_headers,
+        )
+    };
     crate::metrics::inc_proxy_http_request();
     let mut current_body = tap_body.boxed();
 
@@ -931,16 +964,27 @@ where
     // A `text/event-stream` response is parsed as it streams (roadmap §7.2): the events are pushed
     // as they complete, rather than making a reader wait for a body that may never end. Every other
     // content type skips the parser entirely.
-    let tap_res_body = TapBody::new(
-        res_body,
-        flow.id.to_string(),
-        on_flow.clone(),
-        Direction::ServerToClient,
-        policy.max_body_size,
-        res_headers,
-        Some(observed_tx.clone()),
-    )
-    .tap_event_stream();
+    let tap_res_body = if observe_body {
+        TapBody::new(
+            res_body,
+            flow.id.to_string(),
+            on_flow.clone(),
+            Direction::ServerToClient,
+            policy.max_body_size,
+            res_headers,
+            observed_tx.clone(),
+        )
+        .tap_event_stream()
+    } else {
+        TapBody::new_passthrough(
+            res_body,
+            flow.id.to_string(),
+            on_flow.clone(),
+            Direction::ServerToClient,
+            res_headers,
+        )
+        .tap_event_stream()
+    };
     let mut current_res_body = tap_res_body.boxed();
 
     match interceptor.on_response(&mut flow, current_res_body).await {

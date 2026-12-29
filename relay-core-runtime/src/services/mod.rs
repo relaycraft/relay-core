@@ -2,6 +2,7 @@ pub mod audit;
 pub mod flow_event;
 pub mod flow_read;
 pub mod intercept;
+pub mod listeners;
 pub mod policy;
 pub mod proxy;
 pub mod rule;
@@ -14,6 +15,7 @@ pub use audit::AuditService;
 pub use flow_event::{FlowEventHub, FlowEventSink, RecordingFlowEventSink, terminal_event};
 pub use flow_read::FlowReadService;
 pub use intercept::InterceptService;
+pub use listeners::{ListenerMode, ListenerSpec, ListenerState, ListenerStatus};
 pub use policy::PolicyService;
 pub use proxy::{
     CoreProxyController, DEFAULT_PROXY_PORT, ProxyControlError, ProxyControlErrorCode,

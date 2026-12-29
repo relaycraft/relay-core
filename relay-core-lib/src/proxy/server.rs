@@ -16,6 +16,7 @@ use crate::proxy::http_utils::{ExchangeOrigin, HttpsClient};
 use crate::proxy::outbound::{
     DirectConnector, HttpUpstreamConnector, HttpsUpstreamConnector, OutboundConnector,
 };
+use crate::proxy::reverse::ProxyMode;
 use crate::rule::engine::executor::{ConnectOverride, RuleEngine};
 use crate::tls::CertificateAuthority;
 use chrono::Utc;
@@ -28,10 +29,10 @@ use url::Url;
 
 static CONN_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// Start the HTTP Proxy Server
+/// Start the HTTP Proxy Server in regular forward/transparent mode.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_proxy<S>(
-    mut source: S,
+    source: S,
     on_flow: Sender<FlowUpdate>,
     interceptor: Arc<dyn Interceptor>,
     ca: Arc<CertificateAuthority>,
@@ -44,6 +45,38 @@ where
     S: CaptureSource + Send + 'static,
     S::IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    start_proxy_with_mode(
+        source,
+        on_flow,
+        interceptor,
+        ca,
+        policy,
+        client,
+        shutdown_rx,
+        rule_engine,
+        ProxyMode::Forward,
+    )
+    .await
+}
+
+/// Start the HTTP Proxy Server with an explicit listener [`ProxyMode`] (forward or reverse).
+#[allow(clippy::too_many_arguments)]
+pub async fn start_proxy_with_mode<S>(
+    mut source: S,
+    on_flow: Sender<FlowUpdate>,
+    interceptor: Arc<dyn Interceptor>,
+    ca: Arc<CertificateAuthority>,
+    policy: watch::Receiver<ProxyPolicy>,
+    client: Option<Arc<HttpsClient>>,
+    shutdown_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+    rule_engine: Option<Arc<RuleEngine>>,
+    mode: ProxyMode,
+) -> crate::error::Result<()>
+where
+    S: CaptureSource + Send + 'static,
+    S::IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let reverse_config = mode.reverse_config().cloned().map(Arc::new);
     tracing::debug!("RelayCore proxy engine starting");
     info!("CA Loaded. Root cert:\n{}", ca.get_ca_cert_pem());
     let startup_policy = policy.borrow().clone();
@@ -304,6 +337,7 @@ where
         let loop_detector = loop_detector.clone();
 
         let circuit_breaker = circuit_breaker.clone();
+        let reverse_config = reverse_config.clone();
 
         let engine_index = CONN_COUNTER.fetch_add(1, Ordering::Relaxed);
 
@@ -345,6 +379,7 @@ where
                             policy.clone(),
                             loop_detector.clone(),
                             circuit_breaker.clone(),
+                            reverse_config.clone(),
                         )
                     }),
                 )

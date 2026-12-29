@@ -872,10 +872,11 @@ AI/MCP 是 RelayCore 的差异化 adapter，但不能替代底层协议正确性
 
 > 以下时间仅表示建议的投入顺序和滚动窗口，不是版本 deadline。每个阶段以退出条件为准；未完成的必做项顺延，不为追赶日期并行铺开大量新协议。
 
-> **2026-11-01 重新评估**：Phase A 的退出条件已基本满足；Phase B 的 L7 基线大部分完成
-> （H2/WS/SSE/SNI/ALPN/TLS 策略），剩余 **reverse / 多监听** 与透明捕获平台验证；
-> Phase C 的 gRPC framing、rule trace、codec registry 已完成；GraphQL 未做；Phase D 未启动。
-> 高改造项（reverse、TUN/SOCKS/DNS、HTTP/3）维持延后，理由见 §24.11。
+> **2026-12-29 重新评估**：Phase A 退出条件已全部关闭（含 `BodyObservation::Off` 零拷贝与 serde 默认对齐）；
+> Phase B 的 L7 基线核心全部完成（H2/WS/SSE/SNI/ALPN/TLS 策略 + **Reverse 模式与多监听共存**，决策 0015），
+> 剩余透明捕获三平台内核级 E2E 与 HTTPS 入站反代/多监听控制端点；
+> Phase C 的 gRPC framing、rule trace、codec registry、HAR 共享信封、MCP 幂等键已完成；GraphQL 未做；Phase D 未启动。
+> 高改造项（TUN/SOCKS/DNS、HTTP/3）维持延后，理由见 §24.11。
 
 ### Phase A — 近期架构关口（0–8 周）
 
@@ -1521,7 +1522,7 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
   均有生产者，`RuleEvaluated` 于 2026-10-28 追加）——上一行「仍无生产者」是过期记录。
 - ⬜ §24.1 仅剩 `SetTtl`（有意不实现：需要 raw socket，超出当前连接模型）。
 - ⬜ 其余线路缺陷以 §24 各小节为准；`§24.2–§24.9` 的大部分已在 2026-09/10 的提交中关闭。
-- ⬜ **Reverse / 多监听**仍被 lifecycle 主动拒绝（最大功能缺口，需生命周期重设计）。
+- ✅ **Reverse / 多监听已落地**（2026-12-29，决策 [`0015`](./decisions/0015-reverse-proxy-and-multi-listener.md)）：`ProxyMode::Reverse` 复用单一 HTTP/WS/规则/脚本管道，支持 preserve/rewrite `Host`、base path prefix、拒绝 `CONNECT`（405）；`CoreState` 新增 `ListenerRegistry`（`start_listener`/`stop_listener`/`list_listeners`）支持与主代理共存并同步检测端口冲突。剩余：入站 HTTPS 反代与 HTTP/CLI/MCP 管理端点。
 - ⬜ **透明捕获**只有 Linux `REDIRECT` 手工验证；TPROXY / PF / WinDivert 无端到端用例。
 - ⬜ **请求方向 `Content-Encoding`** 有意不解码（替换体按明文发送并丢弃该头）。
 - ✅ **SSE 按序回放 / Last-Event-ID** 已做（2026-11-01，`/flows/{id}/events`）。

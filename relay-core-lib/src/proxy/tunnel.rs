@@ -504,6 +504,7 @@ fn request_service(
                 loop_detector,
                 circuit_breaker,
                 tls,
+                None,
             )
             .await
         })

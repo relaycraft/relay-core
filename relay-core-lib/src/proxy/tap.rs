@@ -52,6 +52,12 @@ pub struct TapBody {
     reported: std::sync::atomic::AtomicBool,
     /// Complete gRPC messages already pushed while the stream is still open.
     grpc_noted: std::sync::atomic::AtomicU32,
+    /// Whether body bytes are retained and emitted via `FlowUpdate::HttpBody`.
+    ///
+    /// False under `BodyObservation::Off`: frames stream untouched with zero byte copies and no
+    /// `BodyBudgetExceeded` degradation signal, while trailers, byte counters, stream resets, and
+    /// real-time SSE parsing stay active.
+    retain_body: bool,
     /// Incremental parser for a `text/event-stream` response (roadmap §7.2).
     ///
     /// `None` for every other body, so the common path pays nothing for a feature only SSE needs.
@@ -80,6 +86,31 @@ impl TapBody {
             reported: std::sync::atomic::AtomicBool::new(false),
             grpc_noted: std::sync::atomic::AtomicU32::new(0),
             observed: observed_tx,
+            retain_body: true,
+            sse: None,
+        }
+    }
+
+    /// Pass-through tap for `BodyObservation::Off`: retains zero body bytes and emits neither
+    /// `FlowUpdate::HttpBody` nor `BodyBudgetExceeded`, while keeping trailers, byte metrics,
+    /// stream resets, and real-time `text/event-stream` parsing intact.
+    pub fn new_passthrough(
+        inner: HttpBody,
+        flow_id: String,
+        on_flow: Sender<FlowUpdate>,
+        direction: Direction,
+        headers: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            inner: buffer_prefix(inner, 0),
+            flow_id,
+            on_flow,
+            direction,
+            headers,
+            reported: std::sync::atomic::AtomicBool::new(false),
+            grpc_noted: std::sync::atomic::AtomicU32::new(0),
+            observed: None,
+            retain_body: false,
             sse: None,
         }
     }
@@ -123,6 +154,10 @@ impl TapBody {
             for _ in 0..losses.oversized {
                 crate::metrics::inc_proxy_sse_events_dropped();
             }
+        }
+
+        if !self.retain_body {
+            return;
         }
 
         let snapshot = self.inner.snapshot();
@@ -172,7 +207,7 @@ impl TapBody {
     /// drop that final body.
     fn note_arrived_grpc(&self) {
         use std::sync::atomic::Ordering;
-        if self.reported.load(Ordering::Relaxed) {
+        if !self.retain_body || self.reported.load(Ordering::Relaxed) {
             return;
         }
         let snapshot = self.inner.snapshot();
@@ -202,7 +237,7 @@ impl TapBody {
     /// A stream reset is not a body that ran out of bytes. Record what arrived, then the reset.
     fn note_stream_reset(&self, detail: String) {
         use std::sync::atomic::Ordering;
-        if !self.reported.swap(true, Ordering::Relaxed) {
+        if self.retain_body && !self.reported.swap(true, Ordering::Relaxed) {
             let snapshot = self.inner.snapshot();
             if snapshot.total_bytes > 0 {
                 let (encoding, content, grpc) =
@@ -246,8 +281,8 @@ impl Drop for TapBody {
         // It only moves the retained buffer and hands it to a task: framing and the update happen
         // there, which keeps those bytes out of the connection task's critical path and keeps raw
         // bytes out of `FlowUpdate`, which is a public wire contract.
-        if self.reported.load(std::sync::atomic::Ordering::Relaxed) {
-            return; // already reported from a poll; handing over again would add an empty body
+        if !self.retain_body || self.reported.load(std::sync::atomic::Ordering::Relaxed) {
+            return; // no retention or already reported from a poll
         }
         if let Some(tx) = &self.observed {
             let (bytes, total_bytes, truncated) = self.inner.take_retained();

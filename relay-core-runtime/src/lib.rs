@@ -389,6 +389,8 @@ pub struct CoreState {
     proto_schemas: Mutex<relay_core_lib::protobuf::ProtoSchemaCache>,
     /// Recent per-flow rule evaluations, for readers that ask after the events have gone by.
     rule_traces: Arc<Mutex<crate::services::rule_trace::RuleTraceStore>>,
+    /// Additional managed listeners (e.g. reverse proxy listeners coexisting with the primary proxy).
+    listeners: Arc<std::sync::Mutex<services::listeners::ListenerRegistry>>,
 }
 
 /// Removes the proxy listen port from `capture_exclude` when `run_proxy` returns.
@@ -489,6 +491,9 @@ impl CoreState {
             proto_schemas: Mutex::new(relay_core_lib::protobuf::ProtoSchemaCache::new()),
             rule_traces: Arc::new(Mutex::new(
                 crate::services::rule_trace::RuleTraceStore::default(),
+            )),
+            listeners: Arc::new(std::sync::Mutex::new(
+                services::listeners::ListenerRegistry::default(),
             )),
         };
         state.ensure_retention_task();
@@ -1545,6 +1550,7 @@ impl CoreState {
     }
 
     pub fn stop_proxy(&self) -> Result<ProxyStopResult, String> {
+        self.stop_all_listeners();
         self.lifecycle.stop()
     }
 
@@ -1918,31 +1924,12 @@ impl CoreState {
             .await
     }
 
-    async fn run_proxy(
+    fn build_interceptors(
         self: &Arc<Self>,
-        config: ProxyConfig,
-        sink: mpsc::Sender<FlowUpdate>,
         extra_interceptor: Option<Arc<dyn Interceptor>>,
-        shutdown_rx: oneshot::Receiver<()>,
-    ) -> Result<(), String> {
-        let addr = SocketAddr::from(([127, 0, 0, 1], config.port));
-        let state = self.clone();
-
-        if let Some(parent) = config.ca_cert_path.parent()
-            && !parent.exists()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-
-        let ca = CertificateAuthority::load_or_create(&config.ca_cert_path, &config.ca_key_path)
-            .map_err(|e| format!("Failed to load/create CA: {}", e))?;
-        let ca = Arc::new(ca);
-
+    ) -> Arc<CompositeInterceptor> {
         #[cfg(feature = "script")]
-        let script_interceptor = self.script_interceptor.clone();
-
-        #[cfg(feature = "script")]
-        let mut interceptors: Vec<Arc<dyn Interceptor>> = vec![script_interceptor];
+        let mut interceptors: Vec<Arc<dyn Interceptor>> = vec![self.script_interceptor.clone()];
 
         #[cfg(not(feature = "script"))]
         let mut interceptors: Vec<Arc<dyn Interceptor>> = vec![];
@@ -1952,27 +1939,22 @@ impl CoreState {
             self.clone(),
             self.clone(),
         )));
-
         interceptors.push(Arc::new(interceptors::metrics::MetricsInterceptor::new(
             self.clone(),
         )));
-
         if let Some(interceptor) = extra_interceptor {
             interceptors.push(interceptor);
         }
+        Arc::new(CompositeInterceptor::new(interceptors))
+    }
 
-        let interceptor = Arc::new(CompositeInterceptor::new(interceptors));
-        let (proxy_tx, mut proxy_rx) = mpsc::channel::<FlowUpdate>(1000);
-
-        // Endpoints the host asked not to see in its own flow list. Applied here rather than at the
-        // proxy's emit sites because this is the single point every update passes through: one check
-        // covers all of them, including the incremental updates that carry only a flow id.
-        // Read on each flow, not once at startup: the proxy port is written into the list only
-        // after this task is spawned, when the listen socket has bound.
+    fn spawn_flow_pump(
+        self: &Arc<Self>,
+        mut proxy_rx: mpsc::Receiver<FlowUpdate>,
+        sink: Option<mpsc::Sender<FlowUpdate>>,
+    ) {
+        let state = self.clone();
         tokio::spawn(async move {
-            // Flow ids that matched an exclusion, so their body/trailer/message updates are skipped
-            // too. Bounded: a long run must not accumulate ids forever, and the incremental updates
-            // arrive while the id is still recent.
             let mut excluded_ids: std::collections::HashSet<uuid::Uuid> =
                 std::collections::HashSet::new();
             let mut excluded_order: std::collections::VecDeque<uuid::Uuid> =
@@ -1980,9 +1962,6 @@ impl CoreState {
             const EXCLUDED_ID_MEMORY: usize = 4096;
 
             while let Some(update) = proxy_rx.recv().await {
-                // A request to an excluded endpoint is still forwarded — only the record of it is
-                // dropped, because "do not show me my own UI's traffic" is a display concern, not a
-                // reason to break the traffic.
                 if let FlowUpdate::Full(flow) = &update {
                     let target = match &flow.layer {
                         relay_core_api::flow::Layer::Http(http) => Some(&http.request.url),
@@ -1991,8 +1970,6 @@ impl CoreState {
                         }
                         _ => None,
                     };
-                    // Matched on the parsed URL the flow already carries, rather than stringifying it
-                    // so the matcher can parse it again — this runs for every update.
                     let excluded = target.is_some_and(|url| {
                         let capture_exclude = state.policy_tx.borrow().capture_exclude.clone();
                         url.host_str().is_some_and(|host| {
@@ -2034,10 +2011,6 @@ impl CoreState {
 
                 match update.clone() {
                     FlowUpdate::Full(flow) => {
-                        // A flow that recorded how it ended is finished, and the reason it gives is
-                        // the fact the typed event model needs. Deriving this from the snapshot
-                        // instead — "end_time is set, so call it complete" — would report every
-                        // upstream failure and policy drop as a success.
                         if let Some(reason) = flow.close_reason.clone() {
                             let event = services::terminal_event(&flow, reason);
                             state.publish_flow_event(event);
@@ -2048,7 +2021,6 @@ impl CoreState {
                         state.append_ws_message(flow_id, message);
                     }
                     FlowUpdate::BodyBudgetExceeded { flow_id, direction } => {
-                        // P1: Tag the flow as budget-exceeded and update resilience trace
                         state.tag_flow_budget_exceeded(flow_id, direction);
                     }
                     FlowUpdate::ResponseTrailers { flow_id, trailers } => {
@@ -2058,9 +2030,6 @@ impl CoreState {
                         state.set_request_trailers(flow_id, trailers);
                     }
                     FlowUpdate::Stage { flow_id, stage, at } => {
-                        // The proxy declares the stage where it reaches it; this is a translation, not
-                        // an inference. Deriving the same facts from successive snapshots is what
-                        // §24.8 rules out, and it is why the proxy sends this at all.
                         if let Ok(id) = uuid::Uuid::parse_str(&flow_id) {
                             let event = match stage {
                                 relay_core_api::flow::ExchangeStage::Started => {
@@ -2088,11 +2057,6 @@ impl CoreState {
                         body,
                         truncated,
                     } => {
-                        // The body update *is* the declared fact "a bounded chunk is available", and
-                        // it now declares whether it is a prefix — so this is a translation, like the
-                        // stage above, rather than a snapshot comparison.
-                        // An empty body is not a chunk. Emitting one would put a zero-byte "chunk" in
-                        // the lifecycle of every request that has no body, which is most of them.
                         if body.size > 0
                             && let Ok(id) = uuid::Uuid::parse_str(&flow_id)
                         {
@@ -2106,14 +2070,6 @@ impl CoreState {
                         state.update_http_body(flow_id, body, direction);
                     }
                     FlowUpdate::SseEvent { flow_id, event } => {
-                        // An event stream's events are the "Message" level of roadmap §4-2, and this
-                        // is where `FlowEvent::MessageReceived` finally has a producer: the event is
-                        // parsed from the wire, so nothing is inferred from a snapshot diff.
-                        //
-                        // Nothing is appended to the Flow on purpose. The body is already the
-                        // durable record of what the stream sent (bounded by the body budget), so
-                        // storing a second copy per event would double the cost of the one body
-                        // shape that can run for hours.
                         if let Ok(id) = uuid::Uuid::parse_str(&flow_id) {
                             state.publish_flow_event(
                                 relay_core_api::event::FlowEvent::MessageReceived {
@@ -2135,11 +2091,157 @@ impl CoreState {
 
                 let _ = state.flow_broadcast_tx.send(update.clone());
 
-                if sink.try_send(update).is_err() {
+                if let Some(sink) = &sink
+                    && sink.try_send(update).is_err()
+                {
                     relay_core_lib::metrics::inc_flows_dropped();
                 }
             }
         });
+    }
+
+    /// Start an additional managed listener (forward or reverse proxy) sharing this runtime's
+    /// rules, scripts, policy, flow store, and event stream (decision 0015).
+    ///
+    /// Binds the TCP socket synchronously before returning so port conflicts fail immediately.
+    pub async fn start_listener(
+        self: &Arc<Self>,
+        spec: services::listeners::ListenerSpec,
+        ca_cert_path: std::path::PathBuf,
+        ca_key_path: std::path::PathBuf,
+    ) -> Result<services::listeners::ListenerStatus, String> {
+        let proxy_mode = spec.mode.to_proxy_mode()?;
+
+        let primary_port = {
+            let status = self.status_snapshot();
+            if status.running { status.port } else { None }
+        };
+        {
+            let registry = self
+                .listeners
+                .lock()
+                .map_err(|_| "listener registry poisoned".to_string())?;
+            registry.check_can_register(&spec.id, spec.port, primary_port)?;
+        }
+
+        if let Some(parent) = ca_cert_path.parent()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let ca = Arc::new(
+            CertificateAuthority::load_or_create(&ca_cert_path, &ca_key_path)
+                .map_err(|e| format!("Failed to load/create CA: {}", e))?,
+        );
+
+        let bind_addr = SocketAddr::from(([127, 0, 0, 1], spec.port));
+        let listener = TcpListener::bind(bind_addr).await.map_err(|e| {
+            format!(
+                "Failed to bind listener '{}' on {}: {}",
+                spec.id, bind_addr, e
+            )
+        })?;
+        let bound_port = listener
+            .local_addr()
+            .map_err(|e| format!("Failed to read bound address: {e}"))?
+            .port();
+
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let status = {
+            let mut registry = self
+                .listeners
+                .lock()
+                .map_err(|_| "listener registry poisoned".to_string())?;
+            registry.check_can_register(&spec.id, bound_port, primary_port)?;
+            registry.insert_running(spec.id.clone(), bound_port, spec.mode.clone(), shutdown_tx)
+        };
+
+        let interceptor = self.build_interceptors(None);
+        let (proxy_tx, proxy_rx) = mpsc::channel::<FlowUpdate>(1000);
+        self.spawn_flow_pump(proxy_rx, None);
+
+        let policy_rx = self.policy_tx.subscribe();
+        let rule_engine = Some(self.get_rule_engine().await);
+        let listeners = self.listeners.clone();
+        let listener_id = spec.id.clone();
+
+        tokio::spawn(async move {
+            let source = TcpCaptureSource::new(listener);
+            let result = relay_core_lib::start_proxy_with_mode(
+                source,
+                proxy_tx,
+                interceptor,
+                ca,
+                policy_rx,
+                None,
+                Some(shutdown_rx),
+                rule_engine,
+                proxy_mode,
+            )
+            .await
+            .map_err(|e| e.to_string());
+
+            if let Ok(mut reg) = listeners.lock() {
+                reg.mark_finished(&listener_id, result.err());
+            }
+        });
+
+        Ok(status)
+    }
+
+    /// Stop one managed listener by id without disturbing the primary proxy or other listeners.
+    pub fn stop_listener(&self, id: &str) -> Result<services::listeners::ListenerStatus, String> {
+        let (status, tx) = {
+            let mut registry = self
+                .listeners
+                .lock()
+                .map_err(|_| "listener registry poisoned".to_string())?;
+            registry.take_shutdown(id)?
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(());
+        }
+        Ok(status)
+    }
+
+    /// Stop all additional managed listeners.
+    pub fn stop_all_listeners(&self) {
+        let txs = match self.listeners.lock() {
+            Ok(mut registry) => registry.take_all_shutdowns(),
+            Err(_) => Vec::new(),
+        };
+        for tx in txs {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Return a deterministic snapshot of all managed listeners.
+    pub fn list_listeners(&self) -> Vec<services::listeners::ListenerStatus> {
+        self.listeners.lock().map(|r| r.list()).unwrap_or_default()
+    }
+
+    async fn run_proxy(
+        self: &Arc<Self>,
+        config: ProxyConfig,
+        sink: mpsc::Sender<FlowUpdate>,
+        extra_interceptor: Option<Arc<dyn Interceptor>>,
+        shutdown_rx: oneshot::Receiver<()>,
+    ) -> Result<(), String> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], config.port));
+
+        if let Some(parent) = config.ca_cert_path.parent()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+
+        let ca = CertificateAuthority::load_or_create(&config.ca_cert_path, &config.ca_key_path)
+            .map_err(|e| format!("Failed to load/create CA: {}", e))?;
+        let ca = Arc::new(ca);
+
+        let interceptor = self.build_interceptors(extra_interceptor);
+        let (proxy_tx, proxy_rx) = mpsc::channel::<FlowUpdate>(1000);
+        self.spawn_flow_pump(proxy_rx, Some(sink));
 
         if let Some(udp_port) = config.udp_tproxy_port {
             let udp_proxy_tx = proxy_tx.clone();
