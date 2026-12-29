@@ -4716,7 +4716,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "relay-core-api"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "chrono",
  "http",
@@ -4731,7 +4731,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core-cli"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -4779,7 +4779,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core-http"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4805,7 +4805,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core-lib"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "brotli",
@@ -4855,7 +4855,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core-probe"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -4881,7 +4881,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core-runtime"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4912,7 +4912,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core-script"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4947,7 +4947,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core-storage"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "relay-core-api",
  "serde",
@@ -4959,7 +4959,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core-tauri"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
