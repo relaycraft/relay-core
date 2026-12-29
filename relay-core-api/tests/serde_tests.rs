@@ -194,6 +194,14 @@ fn test_proxy_policy_default_matches_empty_deserialize() {
     );
     assert_eq!(from_default.max_body_size, from_deser.max_body_size);
     assert_eq!(
+        from_default.body_observation, from_deser.body_observation,
+        "omitting body_observation in JSON must match ProxyPolicy::default() (Off)"
+    );
+    assert_eq!(
+        from_deser.body_observation,
+        relay_core_api::body_plan::BodyObservation::Off
+    );
+    assert_eq!(
         from_default.request_timeout_ms,
         from_deser.request_timeout_ms
     );

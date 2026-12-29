@@ -47,9 +47,9 @@ impl BodyPlan {
 #[serde(rename_all = "snake_case")]
 pub enum BodyObservation {
     /// Retain nothing; only inspect-and-rewrite consumers cause a body to be kept.
+    #[default]
     Off,
     /// Retain a bounded prefix while the body keeps streaming. Streaming is preserved.
-    #[default]
     Prefixed,
     /// Read the whole body (bounded by the budget) before forwarding, so observation sees all of it.
     ///

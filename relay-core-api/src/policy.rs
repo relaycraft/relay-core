@@ -199,18 +199,19 @@ pub struct ProxyPolicy {
     #[serde(default = "default_rule_body_inspect_budget")]
     pub rule_body_inspect_budget: usize,
 
-    /// How much of each body to keep **on the live Flow** for observation when no rule, script or
-    /// breakpoint inspects it.
+    /// How much of each body to keep for observation (display, storage, export) when no rule,
+    /// script or breakpoint inspects it.
     ///
     /// Explicit because inferring it from "is there a body-stage rule?" silently changes which
     /// bodies a host can read back off the flow.
     ///
-    /// - `off` (default): keep only what inspecting consumers force. The tap path still streams
-    ///   `FlowUpdate::HttpBody` to the UI/store, so display is unaffected, and bodies keep streaming.
-    /// - `prefixed`: additionally record a bounded prefix on the live flow. Note that the
-    ///   response-direction plan has to decide before the body is read, so `prefixed` and `full`
-    ///   both materialize the response body up to the budget.
-    /// - `full`: read the whole body up to the budget, unconditionally.
+    /// - `off` (default): retain nothing on the tap path — bodies stream zero-copy without
+    ///   emitting `FlowUpdate::HttpBody` (trailers, byte counters and real-time SSE parsing still
+    ///   run). Inspecting rules, scripts or breakpoints still buffer within `rule_body_inspect_budget`.
+    /// - `prefixed`: retain a bounded prefix up to `max_body_size` while streaming, emitting
+    ///   `FlowUpdate::HttpBody` for display/storage/agents (the daemon default, decision 0009).
+    /// - `full`: materialize the whole body up to `rule_body_inspect_budget` before forwarding
+    ///   (the desktop host default, decision 0002).
     #[serde(default)]
     pub body_observation: BodyObservation,
 
