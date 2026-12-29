@@ -62,7 +62,7 @@ impl CaptureSource for MockTransparentSource {
 
 #[tokio::test]
 async fn test_transparent_proxy_routing() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // 1. Setup Echo Server (Target)
     let echo_addr = SocketAddr::from(([127, 0, 0, 1], 0));
@@ -164,7 +164,7 @@ async fn test_transparent_proxy_routing() {
 
 #[tokio::test]
 async fn test_transparent_proxy_loop_detection() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // 1. Setup Transparent Proxy with Mock Source pointing to ITSELF (Loop)
     let proxy_addr = SocketAddr::from(([127, 0, 0, 1], 0));

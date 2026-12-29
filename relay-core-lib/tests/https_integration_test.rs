@@ -96,9 +96,12 @@ fn insecure_client() -> HttpsClient {
 fn make_insecure_client_config() -> ClientConfig {
     let root_store = rustls::RootCertStore::empty();
     // We don't actually add roots, we just disable verification
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let mut config =
+        ClientConfig::builder_with_provider(relay_core_lib::tls::default_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
 
     // Dangerous: disable verification
     #[derive(Debug)]
@@ -153,14 +156,17 @@ fn make_insecure_client_config() -> ClientConfig {
 
 #[tokio::test]
 async fn test_https_mitm_h1() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // 1. Start Mock Upstream HTTPS Server
     let (certs, key) = make_server_cert();
-    let server_config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .unwrap();
+    let server_config =
+        ServerConfig::builder_with_provider(relay_core_lib::tls::default_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
     let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
 
     let echo_addr = SocketAddr::from(([127, 0, 0, 1], 0));
@@ -303,15 +309,18 @@ use std::convert::Infallible;
 
 #[tokio::test]
 async fn test_https_mitm_h2() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // 1. Start Mock Upstream HTTPS/2 Server
     // Create specific H2 config
     let (certs, key) = make_server_cert();
-    let mut sc = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .unwrap();
+    let mut sc =
+        ServerConfig::builder_with_provider(relay_core_lib::tls::default_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
     sc.alpn_protocols = vec![b"h2".to_vec()];
     let server_config = Arc::new(sc);
 
@@ -522,7 +531,7 @@ async fn test_https_mitm_h2() {
 
 #[tokio::test]
 async fn test_concurrent_requests() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Start Proxy
     let proxy_addr = SocketAddr::from(([127, 0, 0, 1], 0));

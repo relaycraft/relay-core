@@ -250,7 +250,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncReadWrite for T {}
 
 /// Build a config that trusts exactly `roots` and advertises both HTTP versions over ALPN.
 pub fn config_with_roots(roots: RootCertStore) -> ClientConfig {
-    let mut config = ClientConfig::builder()
+    let mut config = ClientConfig::builder_with_provider(crate::tls::default_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS protocol versions must be valid")
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];

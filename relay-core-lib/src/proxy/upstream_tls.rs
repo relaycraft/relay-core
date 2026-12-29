@@ -43,17 +43,17 @@ pub fn build_upstream_client(policy: &UpstreamTlsPolicy) -> Result<HttpsClient, 
 pub fn build_client_config(policy: &UpstreamTlsPolicy) -> Result<ClientConfig, String> {
     validate(policy)?;
 
-    // `ClientConfig::builder()` panics when no process default is installed. Installing ring here
-    // is idempotent, and it makes this function safe to call from a test or an embedding that never
-    // constructed a TLS server first.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let provider = crate::tls::default_crypto_provider();
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("could not configure TLS protocol versions: {e}"))?;
 
     let config = match &policy.verification {
-        UpstreamTlsVerification::NativeRoots => ClientConfig::builder()
+        UpstreamTlsVerification::NativeRoots => builder
             .with_native_roots()
             .map_err(|e| format!("could not load the native trust store: {e}"))?
             .with_no_client_auth(),
-        UpstreamTlsVerification::CustomCa { path } => ClientConfig::builder()
+        UpstreamTlsVerification::CustomCa { path } => builder
             .with_root_certificates(load_custom_ca(path)?)
             .with_no_client_auth(),
         UpstreamTlsVerification::Insecure { reason } => {
@@ -62,7 +62,7 @@ pub fn build_client_config(policy: &UpstreamTlsPolicy) -> Result<ClientConfig, S
                 "upstream certificate verification is DISABLED; this engine will accept any \
                  certificate presented by a target or by an HTTPS parent proxy"
             );
-            let mut config = ClientConfig::builder()
+            let mut config = builder
                 .with_root_certificates(RootCertStore::empty())
                 .with_no_client_auth();
             config
@@ -166,7 +166,7 @@ impl ServerCertVerifier for AcceptAnyCertificate {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        crate::tls::default_crypto_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }

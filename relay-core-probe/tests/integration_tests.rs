@@ -933,7 +933,7 @@ async fn write_results_carry_ok_and_typed_fields() {
 
 #[tokio::test]
 async fn start_list_and_stop_reverse_listener_over_mcp() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let dir = std::env::temp_dir().join(format!("relay-probe-listeners-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let ctx = new_ctx().await;

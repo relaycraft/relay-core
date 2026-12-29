@@ -23,7 +23,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 fn init_crypto() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 struct TlsUpstream {
@@ -44,10 +44,13 @@ async fn spawn_tls_upstream(body: &'static str) -> TlsUpstream {
     let cert_der = cert.cert.der().to_vec();
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
 
-    let mut server_config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert.cert.der().clone()], key)
-        .expect("server config");
+    let mut server_config =
+        ServerConfig::builder_with_provider(relay_core_lib::tls::default_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key)
+            .expect("server config");
     server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let acceptor = TlsAcceptor::from(Arc::new(server_config));
 
@@ -148,9 +151,12 @@ impl rustls::client::danger::ServerCertVerifier for LeafRecorder {
 }
 
 fn recording_client_config(leaf: Arc<Mutex<Vec<u8>>>) -> ClientConfig {
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_no_client_auth();
+    let mut config =
+        ClientConfig::builder_with_provider(relay_core_lib::tls::default_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     config
         .dangerous()

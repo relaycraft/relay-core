@@ -24,7 +24,7 @@ static INIT_CRYPTO: std::sync::Once = std::sync::Once::new();
 /// Installing the process-level TLS provider must happen before any proxy binds.
 fn init_crypto() {
     INIT_CRYPTO.call_once(|| {
-        rustls::crypto::ring::default_provider()
+        rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .ok();
     });

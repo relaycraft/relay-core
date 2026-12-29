@@ -39,7 +39,7 @@ fn now_ms() -> u64 {
 
 /// Start a daemon-shaped HTTP server: it owns a proxy controller and accepts shutdown requests.
 async fn start_daemon(token: Option<&str>, dir: &Path) -> Harness {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let api_port = free_port();
     let proxy_port = free_port();

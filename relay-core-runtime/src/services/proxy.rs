@@ -488,7 +488,7 @@ mod tests {
 
     fn install_crypto_provider() {
         // Starting a real proxy builds a real CA, which needs a process-level TLS provider.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     }
 
     /// Ask the OS for a port nothing is listening on, then release it.

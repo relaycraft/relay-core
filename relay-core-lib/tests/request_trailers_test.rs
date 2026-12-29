@@ -85,7 +85,7 @@ async fn spawn_draining_upstream() -> SocketAddr {
 }
 
 async fn start_proxy_with_flows() -> (u16, tokio::sync::mpsc::Receiver<FlowUpdate>) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await

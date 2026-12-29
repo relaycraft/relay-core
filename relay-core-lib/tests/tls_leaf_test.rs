@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 fn init_crypto() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 fn client_config(ca_pem: &str) -> ClientConfig {
@@ -25,7 +25,9 @@ fn client_config(ca_pem: &str) -> ClientConfig {
             .add(cert.expect("CA PEM certificate"))
             .expect("add root");
     }
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(relay_core_lib::tls::default_crypto_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth()
 }

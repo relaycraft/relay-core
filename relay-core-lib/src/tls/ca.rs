@@ -354,18 +354,28 @@ impl CertificateAuthority {
                         ))
                     })?;
 
-                let mut server_config = ServerConfig::builder()
-                    .with_no_client_auth()
-                    .with_single_cert(
-                        vec![cert.der().clone()],
-                        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pair.serialize_der())),
-                    )
-                    .map_err(|e| {
-                        std::io::Error::other(format!(
-                            "failed to build rustls server config for domain {}: {}",
-                            domain, e
-                        ))
-                    })?;
+                let mut server_config =
+                    ServerConfig::builder_with_provider(crate::tls::default_crypto_provider())
+                        .with_safe_default_protocol_versions()
+                        .map_err(|e| {
+                            std::io::Error::other(format!(
+                                "failed to configure TLS protocol versions for domain {}: {}",
+                                domain, e
+                            ))
+                        })?
+                        .with_no_client_auth()
+                        .with_single_cert(
+                            vec![cert.der().clone()],
+                            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                                key_pair.serialize_der(),
+                            )),
+                        )
+                        .map_err(|e| {
+                            std::io::Error::other(format!(
+                                "failed to build rustls server config for domain {}: {}",
+                                domain, e
+                            ))
+                        })?;
 
                 server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
@@ -402,7 +412,7 @@ mod tests {
         INIT.call_once(|| {
             // install_default() returns Err if another test thread already installed the
             // provider — that is fine, the provider is already available.
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            crate::tls::install_default_crypto_provider();
         });
     }
 

@@ -51,7 +51,7 @@ async fn main() {
 
     // `replay_flow` issues real HTTPS requests, and rustls needs a process-level provider before
     // any client config is built — otherwise the first replay panics instead of failing.
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("Failed to install rustls crypto provider");
 
