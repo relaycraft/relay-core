@@ -6,8 +6,10 @@
 //! `application/x-www-form-urlencoded`, `multipart/form-data`, gRPC, text, or bounded hex/base64
 //! binary — with explicit size/part/field budgets and non-fatal fallback on malformed payloads.
 
-use crate::flow::{BodyData, Flow, Layer};
+use crate::binary_codecs::{decode_cbor, decode_msgpack};
+use crate::flow::{BodyData, Direction, Flow, Layer, WebSocketLayer, WebSocketMessage};
 use crate::grpc::GrpcBody;
+use crate::socketio::{SocketIoPacket, looks_like_socketio_url, parse_socketio_frame};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -124,6 +126,14 @@ pub enum InspectedContent {
         value: Value,
         root_type: String,
     },
+    MessagePack {
+        value: Value,
+        root_type: String,
+    },
+    Cbor {
+        value: Value,
+        root_type: String,
+    },
     FormUrlEncoded {
         fields: Vec<FormField>,
         total_fields: usize,
@@ -174,7 +184,53 @@ pub struct BodyInspection {
     pub parse_error: Option<String>,
 }
 
-/// Semantic inspection of an entire captured flow's HTTP request and response bodies.
+/// Semantic inspection of one captured WebSocket message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InspectedWebSocketMessage {
+    pub message_id: String,
+    pub direction: Direction,
+    pub opcode: String,
+    pub size: u64,
+    pub content: InspectedWebSocketContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_error: Option<String>,
+}
+
+/// Decoded payload of a WebSocket message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InspectedWebSocketContent {
+    SocketIo {
+        packet: SocketIoPacket,
+    },
+    Json {
+        value: Value,
+        root_type: String,
+    },
+    MessagePack {
+        value: Value,
+        root_type: String,
+    },
+    Cbor {
+        value: Value,
+        root_type: String,
+    },
+    Text {
+        text: String,
+        line_count: usize,
+        truncated: bool,
+    },
+    Binary {
+        hex_preview: String,
+        preview_bytes: usize,
+        total_bytes: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base64_preview: Option<String>,
+        truncated: bool,
+    },
+}
+
+/// Semantic inspection of an entire captured flow's HTTP bodies and WebSocket frames.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FlowInspection {
     pub flow_id: String,
@@ -182,50 +238,182 @@ pub struct FlowInspection {
     pub request: Option<BodyInspection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<BodyInspection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub websocket_messages: Vec<InspectedWebSocketMessage>,
 }
 
-/// Inspect both HTTP request and response bodies of a captured flow.
+/// Inspect HTTP bodies or WebSocket frames of a captured flow.
 ///
-/// Non-HTTP flows return `request: None, response: None`. If the request decodes as GraphQL, the
-/// response inspector receives that hint so a standard `{ "data": ..., "errors": ... }` JSON
-/// payload is promoted to [`InspectedContent::GraphqlResponse`].
+/// For HTTP flows, inspects request and response bodies (promoting GraphQL responses when the
+/// request is GraphQL). For WebSocket flows, inspects up to `budget.max_parts` messages (Socket.IO,
+/// JSON, MessagePack/CBOR when negotiated by subprotocol, or bounded text/binary).
 pub fn inspect_flow(flow: &Flow, budget: &InspectBudget) -> FlowInspection {
-    let Layer::Http(http) = &flow.layer else {
-        return FlowInspection {
+    match &flow.layer {
+        Layer::Http(http) => {
+            let request =
+                http.request.body.as_ref().map(|body| {
+                    inspect_body("request", &http.request.headers, body, false, budget)
+                });
+
+            let request_is_graphql = matches!(
+                request.as_ref().map(|r| &r.content),
+                Some(InspectedContent::GraphqlRequest { .. })
+            ) || header_value(&http.request.headers, "content-type")
+                .is_some_and(|ct| parse_mime_type(ct).as_deref() == Some("application/graphql"))
+                || http
+                    .request
+                    .url
+                    .path()
+                    .to_ascii_lowercase()
+                    .contains("graphql");
+
+            let response = http.response.as_ref().and_then(|resp| {
+                resp.body.as_ref().map(|body| {
+                    inspect_body("response", &resp.headers, body, request_is_graphql, budget)
+                })
+            });
+
+            FlowInspection {
+                flow_id: flow.id.to_string(),
+                request,
+                response,
+                websocket_messages: Vec::new(),
+            }
+        }
+        Layer::WebSocket(ws) => FlowInspection {
             flow_id: flow.id.to_string(),
             request: None,
             response: None,
-        };
+            websocket_messages: inspect_websocket_layer(ws, budget),
+        },
+        _ => FlowInspection {
+            flow_id: flow.id.to_string(),
+            request: None,
+            response: None,
+            websocket_messages: Vec::new(),
+        },
+    }
+}
+
+fn inspect_websocket_layer(
+    ws: &WebSocketLayer,
+    budget: &InspectBudget,
+) -> Vec<InspectedWebSocketMessage> {
+    let is_socketio = looks_like_socketio_url(ws.handshake_request.url.as_str());
+    let subprotocol = header_value(&ws.handshake_response.headers, "sec-websocket-protocol")
+        .or_else(|| header_value(&ws.handshake_request.headers, "sec-websocket-protocol"))
+        .map(str::to_ascii_lowercase);
+
+    ws.messages
+        .iter()
+        .take(budget.max_parts)
+        .map(|msg| inspect_websocket_message(msg, is_socketio, subprotocol.as_deref(), budget))
+        .collect()
+}
+
+fn inspect_websocket_message(
+    msg: &WebSocketMessage,
+    is_socketio_hint: bool,
+    subprotocol: Option<&str>,
+    budget: &InspectBudget,
+) -> InspectedWebSocketMessage {
+    let (raw_bytes, mut parse_error) = extract_raw_bytes(&msg.content);
+
+    let content = if raw_bytes.len() > budget.max_bytes {
+        parse_error = parse_error.or_else(|| {
+            Some(format!(
+                "message ({} bytes) exceeds inspection budget ({} bytes)",
+                raw_bytes.len(),
+                budget.max_bytes
+            ))
+        });
+        ws_fallback_preview(&raw_bytes, budget)
+    } else if msg.opcode.eq_ignore_ascii_case("text") {
+        if let Ok(text) = std::str::from_utf8(&raw_bytes) {
+            if let Some(packet) = parse_socketio_frame(text, is_socketio_hint) {
+                InspectedWebSocketContent::SocketIo { packet }
+            } else if looks_like_json(&raw_bytes)
+                && let Ok(value) = serde_json::from_str::<Value>(text)
+            {
+                let root_type = json_root_type(&value).to_string();
+                InspectedWebSocketContent::Json { value, root_type }
+            } else {
+                let line_count = text.lines().count().max(1);
+                let (preview, truncated) = truncate_chars(text, budget.max_text_chars);
+                InspectedWebSocketContent::Text {
+                    text: preview,
+                    line_count,
+                    truncated,
+                }
+            }
+        } else {
+            ws_fallback_preview(&raw_bytes, budget)
+        }
+    } else if msg.opcode.eq_ignore_ascii_case("binary") {
+        if subprotocol.is_some_and(|p| p.contains("msgpack")) {
+            match decode_msgpack(&raw_bytes) {
+                Ok(value) => {
+                    let root_type = json_root_type(&value).to_string();
+                    InspectedWebSocketContent::MessagePack { value, root_type }
+                }
+                Err(err) => {
+                    parse_error = Some(format!("invalid MessagePack: {err}"));
+                    ws_fallback_preview(&raw_bytes, budget)
+                }
+            }
+        } else if subprotocol.is_some_and(|p| p.contains("cbor")) {
+            match decode_cbor(&raw_bytes) {
+                Ok(value) => {
+                    let root_type = json_root_type(&value).to_string();
+                    InspectedWebSocketContent::Cbor { value, root_type }
+                }
+                Err(err) => {
+                    parse_error = Some(format!("invalid CBOR: {err}"));
+                    ws_fallback_preview(&raw_bytes, budget)
+                }
+            }
+        } else {
+            ws_fallback_preview(&raw_bytes, budget)
+        }
+    } else {
+        ws_fallback_preview(&raw_bytes, budget)
     };
 
-    let request = http
-        .request
-        .body
-        .as_ref()
-        .map(|body| inspect_body("request", &http.request.headers, body, false, budget));
+    InspectedWebSocketMessage {
+        message_id: msg.id.to_string(),
+        direction: msg.direction.clone(),
+        opcode: msg.opcode.clone(),
+        size: msg.content.size,
+        content,
+        parse_error,
+    }
+}
 
-    let request_is_graphql = matches!(
-        request.as_ref().map(|r| &r.content),
-        Some(InspectedContent::GraphqlRequest { .. })
-    ) || header_value(&http.request.headers, "content-type")
-        .is_some_and(|ct| parse_mime_type(ct).as_deref() == Some("application/graphql"))
-        || http
-            .request
-            .url
-            .path()
-            .to_ascii_lowercase()
-            .contains("graphql");
-
-    let response = http.response.as_ref().and_then(|resp| {
-        resp.body
-            .as_ref()
-            .map(|body| inspect_body("response", &resp.headers, body, request_is_graphql, budget))
-    });
-
-    FlowInspection {
-        flow_id: flow.id.to_string(),
-        request,
-        response,
+fn ws_fallback_preview(bytes: &[u8], budget: &InspectBudget) -> InspectedWebSocketContent {
+    match fallback_preview(bytes, budget) {
+        InspectedContent::Text {
+            text,
+            line_count,
+            truncated,
+        } => InspectedWebSocketContent::Text {
+            text,
+            line_count,
+            truncated,
+        },
+        InspectedContent::Binary {
+            hex_preview,
+            preview_bytes,
+            total_bytes,
+            base64_preview,
+            truncated,
+        } => InspectedWebSocketContent::Binary {
+            hex_preview,
+            preview_bytes,
+            total_bytes,
+            base64_preview,
+            truncated,
+        },
+        _ => unreachable!("fallback_preview only emits Text or Binary"),
     }
 }
 
@@ -422,7 +610,50 @@ pub fn inspect_body(
         }
     }
 
-    // 5. XML (`application/xml`, `text/xml`, `*+xml`)
+    // 5. MessagePack (`application/msgpack`, `application/x-msgpack`, `application/vnd.msgpack`, `*+msgpack`)
+    let looks_msgpack_mime = mime == "application/msgpack"
+        || mime == "application/x-msgpack"
+        || mime == "application/vnd.msgpack"
+        || mime.ends_with("+msgpack");
+    if looks_msgpack_mime {
+        match decode_msgpack(&raw_bytes) {
+            Ok(value) => {
+                let root_type = json_root_type(&value).to_string();
+                return BodyInspection {
+                    direction: direction.to_string(),
+                    metadata,
+                    content: InspectedContent::MessagePack { value, root_type },
+                    budget_exceeded: false,
+                    parse_error,
+                };
+            }
+            Err(err) => {
+                parse_error = Some(format!("invalid MessagePack: {err}"));
+            }
+        }
+    }
+
+    // 6. CBOR (`application/cbor`, `*+cbor`)
+    let looks_cbor_mime = mime == "application/cbor" || mime.ends_with("+cbor");
+    if looks_cbor_mime {
+        match decode_cbor(&raw_bytes) {
+            Ok(value) => {
+                let root_type = json_root_type(&value).to_string();
+                return BodyInspection {
+                    direction: direction.to_string(),
+                    metadata,
+                    content: InspectedContent::Cbor { value, root_type },
+                    budget_exceeded: false,
+                    parse_error,
+                };
+            }
+            Err(err) => {
+                parse_error = Some(format!("invalid CBOR: {err}"));
+            }
+        }
+    }
+
+    // 7. XML (`application/xml`, `text/xml`, `*+xml`)
     let looks_xml_mime = mime == "application/xml" || mime == "text/xml" || mime.ends_with("+xml");
     if looks_xml_mime {
         if let Ok(text) = std::str::from_utf8(&raw_bytes) {
@@ -1370,6 +1601,178 @@ mod tests {
                 assert!(base64_preview.is_some());
             }
             other => panic!("expected Binary, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inspects_msgpack_and_cbor_http_bodies_with_fallback_on_corrupt_bytes() {
+        // MessagePack: { "ok": true }
+        let msgpack_bytes = vec![0x81, 0xa2, b'o', b'k', 0xc3];
+        let mp_view = inspect_body(
+            "response",
+            &[(
+                "Content-Type".to_string(),
+                "application/msgpack".to_string(),
+            )],
+            &base64_body(&msgpack_bytes),
+            false,
+            &InspectBudget::default(),
+        );
+        assert!(mp_view.parse_error.is_none());
+        match mp_view.content {
+            InspectedContent::MessagePack { value, root_type } => {
+                assert_eq!(root_type, "object");
+                assert_eq!(value["ok"], true);
+            }
+            other => panic!("expected MessagePack, got {other:?}"),
+        }
+
+        // CBOR: { "v": 42 }
+        let cbor_bytes = vec![0xa1, 0x61, b'v', 0x18, 42];
+        let cbor_view = inspect_body(
+            "response",
+            &[("Content-Type".to_string(), "application/cbor".to_string())],
+            &base64_body(&cbor_bytes),
+            false,
+            &InspectBudget::default(),
+        );
+        assert!(cbor_view.parse_error.is_none());
+        match cbor_view.content {
+            InspectedContent::Cbor { value, root_type } => {
+                assert_eq!(root_type, "object");
+                assert_eq!(value["v"], 42);
+            }
+            other => panic!("expected Cbor, got {other:?}"),
+        }
+
+        // Corrupt MessagePack falls back to Binary with parse_error
+        let corrupt = inspect_body(
+            "response",
+            &[(
+                "Content-Type".to_string(),
+                "application/x-msgpack".to_string(),
+            )],
+            &base64_body(&[0xc1, 0x00]),
+            false,
+            &InspectBudget::default(),
+        );
+        assert!(
+            corrupt
+                .parse_error
+                .as_deref()
+                .unwrap()
+                .contains("invalid MessagePack")
+        );
+        assert!(matches!(corrupt.content, InspectedContent::Binary { .. }));
+    }
+
+    #[test]
+    fn inspects_websocket_socketio_and_json_frames() {
+        let ws_flow = Flow {
+            id: Uuid::new_v4(),
+            start_time: Utc::now(),
+            end_time: Some(Utc::now()),
+            network: NetworkInfo {
+                client_ip: "127.0.0.1".to_string(),
+                client_port: 50000,
+                server_ip: "127.0.0.1".to_string(),
+                server_port: 8080,
+                server_host: Some("chat.example.com".to_string()),
+                protocol: TransportProtocol::TCP,
+                tls: false,
+                sni: None,
+                tls_version: None,
+                alpn: None,
+            },
+            layer: Layer::WebSocket(WebSocketLayer {
+                handshake_request: HttpRequest {
+                    method: "GET".to_string(),
+                    url: Url::parse("ws://chat.example.com/socket.io/?EIO=4&transport=websocket")
+                        .unwrap(),
+                    version: "HTTP/1.1".to_string(),
+                    headers: Vec::new(),
+                    trailers: Vec::new(),
+                    cookies: Vec::new(),
+                    query: Vec::new(),
+                    body: None,
+                },
+                handshake_response: HttpResponse {
+                    status: 101,
+                    status_text: "Switching Protocols".to_string(),
+                    version: "HTTP/1.1".to_string(),
+                    headers: Vec::new(),
+                    trailers: Vec::new(),
+                    cookies: Vec::new(),
+                    body: None,
+                    timing: ResponseTiming {
+                        time_to_first_byte: None,
+                        time_to_last_byte: None,
+                        connect_time_ms: None,
+                        ssl_time_ms: None,
+                    },
+                    sse_events: Vec::new(),
+                    upstream_certificates: Vec::new(),
+                },
+                messages: vec![
+                    WebSocketMessage {
+                        id: Uuid::new_v4(),
+                        timestamp: Utc::now(),
+                        direction: Direction::ServerToClient,
+                        content: text_body(r#"0{"sid":"abc","pingInterval":25000}"#),
+                        opcode: "Text".to_string(),
+                    },
+                    WebSocketMessage {
+                        id: Uuid::new_v4(),
+                        timestamp: Utc::now(),
+                        direction: Direction::ClientToServer,
+                        content: text_body(r#"42/chat,5["send",{"msg":"hi"}]"#),
+                        opcode: "Text".to_string(),
+                    },
+                    WebSocketMessage {
+                        id: Uuid::new_v4(),
+                        timestamp: Utc::now(),
+                        direction: Direction::ServerToClient,
+                        content: text_body("3"),
+                        opcode: "Text".to_string(),
+                    },
+                ],
+                closed: true,
+            }),
+            tags: Vec::new(),
+            meta: HashMap::new(),
+            resilience_trace: None,
+            rule_variables: HashMap::new(),
+            matched_rules: Vec::new(),
+            close_reason: None,
+            connection_id: None,
+            parent_flow_id: None,
+            protocol_stack: Vec::new(),
+        };
+
+        let inspected = inspect_flow(&ws_flow, &InspectBudget::default());
+        assert!(inspected.request.is_none());
+        assert_eq!(inspected.websocket_messages.len(), 3);
+
+        match &inspected.websocket_messages[0].content {
+            InspectedWebSocketContent::SocketIo { packet } => {
+                assert_eq!(packet.engine_type, "open");
+            }
+            other => panic!("expected SocketIo open, got {other:?}"),
+        }
+        match &inspected.websocket_messages[1].content {
+            InspectedWebSocketContent::SocketIo { packet } => {
+                assert_eq!(packet.packet_type.as_deref(), Some("event"));
+                assert_eq!(packet.namespace.as_deref(), Some("/chat"));
+                assert_eq!(packet.ack_id, Some(5));
+                assert_eq!(packet.event_name.as_deref(), Some("send"));
+            }
+            other => panic!("expected SocketIo event, got {other:?}"),
+        }
+        match &inspected.websocket_messages[2].content {
+            InspectedWebSocketContent::SocketIo { packet } => {
+                assert_eq!(packet.engine_type, "pong");
+            }
+            other => panic!("expected SocketIo pong, got {other:?}"),
         }
     }
 }

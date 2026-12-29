@@ -4,6 +4,7 @@
 //! **Users should depend on `relay-core` instead** — its public API re-exports
 //! the types defined here under `relay_core_runtime::flow`, `relay_core_runtime::policy`, etc.
 
+pub mod binary_codecs;
 pub mod body_plan;
 pub mod event;
 pub mod flow;
@@ -14,6 +15,7 @@ pub mod inspector;
 pub mod modification;
 pub mod policy;
 pub mod rule;
+pub mod socketio;
 pub mod sse;
 pub mod sse_stream;
 
