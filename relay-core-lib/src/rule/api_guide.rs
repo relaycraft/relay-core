@@ -238,7 +238,12 @@ macro_rules! catalog_actions {
 catalog_actions! {
     Action::Drop => Action::Drop,
     Action::Abort => Action::Abort,
-    Action::Delay { .. } => Action::Delay { ms: 50 },
+    Action::Delay { .. } => Action::Delay { ms: 50, jitter_ms: Some(25), seed: Some(42) },
+    Action::FaultInject { .. } => Action::FaultInject {
+        probability: 0.25,
+        fault: crate::rule::model::FaultKind::HttpError { status: 503, body: Some("injected fault".to_string()) },
+        seed: Some(42),
+    },
     Action::Throttle { .. } => Action::Throttle { kbps: 100 },
     Action::Tag { .. } => Action::Tag { key: "env".to_string(), value: "test".to_string() },
     Action::Inspect => Action::Inspect,

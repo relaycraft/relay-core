@@ -9,7 +9,7 @@
 //! This module answers "is this rule usable?" *before* it is accepted, so an adapter can reject it
 //! with a specific reason instead of storing a rule that cannot work.
 
-use crate::rule::model::{Action, Filter, Rule, RuleStage, StringMatcher};
+use crate::rule::model::{Action, FaultKind, Filter, Rule, RuleStage, StringMatcher};
 use std::fmt;
 
 /// Why a rule cannot be used.
@@ -38,6 +38,8 @@ pub enum RuleValidationError {
         /// The action that cannot run there.
         action: String,
     },
+    /// An action carries invalid configuration (for example, probability outside `[0.0, 1.0]`).
+    InvalidActionConfig { action: String, detail: String },
     /// A rule has no actions, so it can never have an effect.
     ///
     /// This is a **warning**, not a rejection: a rule can legitimately be staged before its actions
@@ -91,6 +93,9 @@ impl fmt::Display for RuleValidationError {
             RuleValidationError::ActionNotAvailableAtStage { stage, action } => {
                 write!(f, "action {action} is not allowed at stage {stage:?}")
             }
+            RuleValidationError::InvalidActionConfig { action, detail } => {
+                write!(f, "invalid config for action {action}: {detail}")
+            }
             RuleValidationError::NoActions => {
                 write!(f, "rule has no actions, so it can never have an effect")
             }
@@ -121,6 +126,7 @@ pub fn validate_rule(rule: &Rule) -> RuleValidationReport {
                 action: action_name(action).to_string(),
             });
         }
+        validate_action_config(action, &mut problems);
     }
 
     for problem in problems {
@@ -275,11 +281,34 @@ fn filter_name(filter: &Filter) -> &'static str {
     }
 }
 
+fn validate_action_config(action: &Action, problems: &mut Vec<RuleValidationError>) {
+    if let Action::FaultInject {
+        probability, fault, ..
+    } = action
+    {
+        if !probability.is_finite() || !(0.0..=1.0).contains(probability) {
+            problems.push(RuleValidationError::InvalidActionConfig {
+                action: "FaultInject".to_string(),
+                detail: format!("probability must be within 0.0..=1.0, got {probability}"),
+            });
+        }
+        if let FaultKind::HttpError { status, .. } = fault
+            && !(100..=599).contains(status)
+        {
+            problems.push(RuleValidationError::InvalidActionConfig {
+                action: "FaultInject".to_string(),
+                detail: format!("HttpError status must be 100..=599, got {status}"),
+            });
+        }
+    }
+}
+
 fn action_name(action: &Action) -> &'static str {
     match action {
         Action::Drop => "Drop",
         Action::Abort => "Abort",
         Action::Delay { .. } => "Delay",
+        Action::FaultInject { .. } => "FaultInject",
         Action::Throttle { .. } => "Throttle",
         Action::Tag { .. } => "Tag",
         Action::Inspect => "Inspect",
@@ -329,6 +358,49 @@ mod tests {
             actions,
             constraints: None,
         }
+    }
+
+    #[test]
+    fn validates_fault_inject_probability_and_stage() {
+        use crate::rule::model::FaultKind;
+
+        let bad_prob = rule(
+            RuleStage::RequestHeaders,
+            Filter::All,
+            vec![Action::FaultInject {
+                probability: 1.5,
+                fault: FaultKind::Drop,
+                seed: None,
+            }],
+        );
+        let report = validate_rule(&bad_prob);
+        assert!(!report.is_ok(), "probability > 1.0 must be rejected");
+
+        let bad_stage = rule(
+            RuleStage::RequestHeaders,
+            Filter::All,
+            vec![Action::FaultInject {
+                probability: 0.5,
+                fault: FaultKind::TruncateBody { max_bytes: 10 },
+                seed: Some(1),
+            }],
+        );
+        let report = validate_rule(&bad_stage);
+        assert!(
+            !report.is_ok(),
+            "TruncateBody must not be allowed at RequestHeaders stage"
+        );
+
+        let good_truncate = rule(
+            RuleStage::ResponseBody,
+            Filter::All,
+            vec![Action::FaultInject {
+                probability: 0.5,
+                fault: FaultKind::TruncateBody { max_bytes: 10 },
+                seed: Some(1),
+            }],
+        );
+        assert!(validate_rule(&good_truncate).is_ok());
     }
 
     #[test]

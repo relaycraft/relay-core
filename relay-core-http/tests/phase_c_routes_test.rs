@@ -163,6 +163,27 @@ async fn inspect_and_explain_rules_endpoints_work_end_to_end() {
         diff["response"]["headers_added"],
         json!([["Retry-After", "30"]])
     );
+
+    // Server-side response replay (temporary rule transaction)
+    let sr_resp = client
+        .post(format!("{base}/api/v1/flows/{flow_id}/server-replay"))
+        .json(&json!({ "temporary": true, "ttl_secs": 120 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sr_resp.status(), 201);
+    let sr: Value = sr_resp.json().await.unwrap();
+    assert_eq!(sr["temporary"], true);
+    assert_eq!(sr["status"], 200);
+    let tx_id = sr["transaction_id"].as_str().unwrap().to_string();
+
+    // Rolling back cleans up the server-replay rule
+    let rb = client
+        .delete(format!("{base}/api/v1/rules/transactions/{tx_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rb.status(), 200);
 }
 
 #[tokio::test]

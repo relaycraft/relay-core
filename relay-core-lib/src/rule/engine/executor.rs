@@ -377,6 +377,10 @@ fn action_touches_body(action: &Action) -> bool {
             | Action::SetResponseBody { .. }
             | Action::TransformRequestBody { .. }
             | Action::TransformResponseBody { .. }
+            | Action::FaultInject {
+                fault: crate::rule::model::FaultKind::TruncateBody { .. },
+                ..
+            }
     )
 }
 
@@ -582,7 +586,11 @@ mod tests {
             termination: RuleTermination::Continue,
             filter: Filter::All,
             actions: vec![
-                Action::Delay { ms: 200 }, // Delay 200ms
+                Action::Delay {
+                    ms: 200,
+                    jitter_ms: None,
+                    seed: None,
+                }, // Delay 200ms
             ],
             constraints: Some(RuleConstraints {
                 timeout_ms: Some(50), // Timeout 50ms

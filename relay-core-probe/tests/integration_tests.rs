@@ -48,8 +48,8 @@ fn all_tool_schemas_registered() {
     let names: Vec<&str> = schemas.iter().map(|t| t.name.as_ref()).collect();
 
     // 19 traffic/policy tools + 3 lifecycle tools + 3 listener management tools +
-    // 2 Phase C semantic inspect/diff tools + 4 temporary rule transaction tools.
-    assert_eq!(schemas.len(), 31, "registered tools: {names:?}");
+    // 3 Phase C semantic inspect/diff/server-replay tools + 4 temporary rule transaction tools.
+    assert_eq!(schemas.len(), 32, "registered tools: {names:?}");
 
     for expected in [
         "proxy_status",
@@ -62,6 +62,7 @@ fn all_tool_schemas_registered() {
         "get_flow_rule_trace",
         "get_metrics",
         "replay_flow",
+        "server_replay_flow",
         "export_har",
         "set_intercept",
         "get_pending_intercepts",
@@ -1115,6 +1116,29 @@ async fn inspect_flow_body_and_diff_flow_rules_over_mcp() {
         json!([["X-Preview", "1"]])
     );
     // Dry-run must not mutate active rules.
+    assert_eq!(
+        tools::list_rules(&ctx).await.unwrap().structured["count"],
+        0
+    );
+
+    // Promote the captured response into a temporary server-replay rule transaction.
+    let srv_replay = tools::server_replay_flow(&ctx, json!({ "id": flow_id.to_string() }))
+        .await
+        .expect("server_replay_flow");
+    assert_eq!(srv_replay.structured["ok"], true);
+    assert_eq!(srv_replay.structured["temporary"], true);
+    assert_eq!(srv_replay.structured["status"], 200);
+    let tx_id = srv_replay.structured["transaction_id"]
+        .as_str()
+        .expect("transaction_id")
+        .to_string();
+    assert_eq!(
+        tools::list_rules(&ctx).await.unwrap().structured["count"],
+        1
+    );
+    tools::rollback_rule_transaction(&ctx, json!({ "transaction_id": tx_id }))
+        .await
+        .expect("rollback server replay tx");
     assert_eq!(
         tools::list_rules(&ctx).await.unwrap().structured["count"],
         0

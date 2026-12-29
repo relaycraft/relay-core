@@ -398,8 +398,18 @@ async fn map_remote_dials_the_rewritten_origin() {
 #[tokio::test]
 async fn delay_holds_the_exchange_then_forwards_it() {
     let upstream = spawn_probe("after-delay").await;
-    let (proxy_port, _state) =
-        start_proxy_with(vec![http_rule("delay", Action::Delay { ms: 300 })], None).await;
+    let (proxy_port, _state) = start_proxy_with(
+        vec![http_rule(
+            "delay",
+            Action::Delay {
+                ms: 300,
+                jitter_ms: None,
+                seed: None,
+            },
+        )],
+        None,
+    )
+    .await;
 
     let started = std::time::Instant::now();
     let response = send_through_proxy(proxy_port, upstream.addr).await;
@@ -737,5 +747,145 @@ async fn drop_websocket_message_never_reaches_the_upstream_socket() {
     assert!(
         forwarded.is_err(),
         "a dropped frame must not arrive on the upstream socket, got {forwarded:?}"
+    );
+}
+
+#[tokio::test]
+async fn fault_inject_http_error_terminates_with_status_and_body_on_wire() {
+    use relay_core_lib::rule::model::FaultKind;
+
+    let upstream = spawn_probe("never-reached").await;
+    let (proxy_port, _state) = start_proxy_with(
+        vec![http_rule(
+            "fault-503",
+            Action::FaultInject {
+                probability: 1.0,
+                fault: FaultKind::HttpError {
+                    status: 503,
+                    body: Some("chaos-unavailable".to_string()),
+                },
+                seed: Some(7),
+            },
+        )],
+        None,
+    )
+    .await;
+
+    let response = send_through_proxy(proxy_port, upstream.addr).await;
+    assert!(
+        response.starts_with("HTTP/1.1 503"),
+        "expected injected 503 status, got:\n{response}"
+    );
+    assert!(
+        response.contains("chaos-unavailable"),
+        "expected injected error body, got:\n{response}"
+    );
+    assert!(
+        upstream.head.lock().expect("head").is_empty(),
+        "HttpError fault must short-circuit before hitting upstream"
+    );
+}
+
+#[tokio::test]
+async fn fault_inject_truncate_body_delivers_exact_truncated_bytes_on_wire() {
+    use relay_core_lib::rule::model::FaultKind;
+
+    let upstream = spawn_probe("0123456789abcdef").await;
+    let truncate_rule = Rule {
+        id: "fault-truncate".to_string(),
+        name: "fault-truncate".to_string(),
+        active: true,
+        stage: RuleStage::ResponseBody,
+        priority: 100,
+        termination: RuleTermination::Continue,
+        filter: Filter::All,
+        actions: vec![Action::FaultInject {
+            probability: 1.0,
+            fault: FaultKind::TruncateBody { max_bytes: 5 },
+            seed: None,
+        }],
+        constraints: None,
+    };
+    let (proxy_port, _state) = start_proxy_with(vec![truncate_rule], None).await;
+
+    let response = send_through_proxy(proxy_port, upstream.addr).await;
+    assert!(
+        response.starts_with("HTTP/1.1 200"),
+        "expected 200 OK, got:\n{response}"
+    );
+    let (_, body) = response
+        .split_once("\r\n\r\n")
+        .expect("HTTP response head/body separator");
+    assert_eq!(body, "01234", "response body must be truncated to 5 bytes");
+    assert!(
+        response.to_lowercase().contains("content-length: 5"),
+        "Content-Length must be recomputed to 5, got:\n{response}"
+    );
+}
+
+#[tokio::test]
+async fn fault_inject_seeded_drop_produces_reproducible_sequence() {
+    use relay_core_lib::rule::model::FaultKind;
+
+    async fn run_sequence(seed: u64) -> Vec<bool> {
+        let mut results = Vec::new();
+        let rule = http_rule(
+            "fault-drop",
+            Action::FaultInject {
+                probability: 0.5,
+                fault: FaultKind::Drop,
+                seed: Some(seed),
+            },
+        );
+        let (proxy_port, _state) = start_proxy_with(vec![rule], None).await;
+        for _ in 0..8 {
+            let upstream = spawn_probe("ok-body").await;
+            let resp = send_through_proxy(proxy_port, upstream.addr).await;
+            let dropped = resp.starts_with("HTTP/1.1 403") || resp.is_empty();
+            results.push(dropped);
+        }
+        results
+    }
+
+    let seq_a = run_sequence(12345).await;
+    let seq_b = run_sequence(12345).await;
+    assert_eq!(
+        seq_a, seq_b,
+        "identical seed must reproduce the exact drop/pass sequence"
+    );
+    assert!(
+        seq_a.iter().any(|&d| d) && seq_a.iter().any(|&d| !d),
+        "p=0.5 over 8 draws with seed=12345 should include both drops and passes: {seq_a:?}"
+    );
+}
+
+#[tokio::test]
+async fn delay_with_jitter_and_seed_holds_exchange_and_forwards() {
+    let upstream = spawn_probe("after-jitter").await;
+    let (proxy_port, _state) = start_proxy_with(
+        vec![http_rule(
+            "delay-jitter",
+            Action::Delay {
+                ms: 100,
+                jitter_ms: Some(100),
+                seed: Some(99),
+            },
+        )],
+        None,
+    )
+    .await;
+
+    let started = std::time::Instant::now();
+    let response = send_through_proxy(proxy_port, upstream.addr).await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed >= Duration::from_millis(90),
+        "delay with jitter must hold at least base ms, elapsed {}ms",
+        elapsed.as_millis()
+    );
+    assert!(
+        response.contains("after-jitter"),
+        "expected upstream body after delay, got:\n{response}"
     );
 }

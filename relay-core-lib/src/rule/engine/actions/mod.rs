@@ -25,6 +25,7 @@ pub async fn execute_action(
         | Action::Abort
         | Action::Inspect
         | Action::Delay { .. }
+        | Action::FaultInject { .. }
         | Action::SetVariable { .. }
         | Action::Tag { .. }
         | Action::RedirectIp { .. }
@@ -101,7 +102,20 @@ pub fn mutated_fields(action: &Action) -> &'static [&'static str] {
 
         // Response fields.
         Action::SetResponseStatus { .. } => &["response.status"],
-        Action::SetResponseBody { .. } | Action::TransformResponseBody { .. } => &["response.body"],
+        Action::SetResponseBody { .. }
+        | Action::TransformResponseBody { .. }
+        | Action::FaultInject {
+            fault: crate::rule::model::FaultKind::TruncateBody { .. },
+            ..
+        } => &["response.body"],
+        Action::FaultInject {
+            fault: crate::rule::model::FaultKind::HttpError { .. },
+            ..
+        } => &["response"],
+        Action::FaultInject {
+            fault: crate::rule::model::FaultKind::Drop | crate::rule::model::FaultKind::Abort,
+            ..
+        } => &[],
         Action::AddResponseHeader { .. }
         | Action::UpdateResponseHeader { .. }
         | Action::DeleteResponseHeader { .. } => &["response.headers"],
@@ -197,7 +211,11 @@ mod tests {
             Action::Drop,
             Action::Abort,
             Action::Inspect,
-            Action::Delay { ms: 10 },
+            Action::Delay {
+                ms: 10,
+                jitter_ms: None,
+                seed: None,
+            },
             Action::Throttle { kbps: 100 },
             Action::Tag {
                 key: "k".to_string(),

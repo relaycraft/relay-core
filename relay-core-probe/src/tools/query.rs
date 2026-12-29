@@ -350,6 +350,37 @@ pub fn replay_flow_schema() -> Tool {
     )
 }
 
+pub fn server_replay_flow_schema() -> Tool {
+    tool(
+        ToolSpec::write(
+            "server_replay_flow",
+            "Turn a captured HTTP flow's recorded response into a live server-side replay mock rule \
+             so matching requests receive the recorded status, headers, and body without contacting \
+             upstream. Defaults to a temporary rule transaction (`temporary: true`, `ttl_secs: 300`) \
+             so test mocks auto-clean; set `temporary: false` to make it permanent.",
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Flow UUID whose recorded response will be replayed" },
+                    "match_method": { "type": "boolean", "description": "Also require matching HTTP method (default: true)" },
+                    "match_query": { "type": "boolean", "description": "Require exact query-string match instead of path-only match (default: false)" },
+                    "temporary": { "type": "boolean", "description": "Install inside a temporary TTL rule transaction (default: true)" },
+                    "ttl_secs": { "type": "integer", "description": "Auto-rollback TTL in seconds when temporary is true (default: 300; 0 disables auto-expiry)" }
+                }
+            }),
+            false,
+            false,
+        )
+        .with_output(ack_output_schema(json!({
+            "rule_id": { "type": "string" },
+            "flow_id": { "type": "string" },
+            "temporary": { "type": "boolean" },
+            "status": { "type": "integer" }
+        }))),
+    )
+}
+
 pub async fn replay_flow(ctx: &Arc<ProbeContext>, args: Value) -> Result<ToolOutcome, ToolError> {
     let id = require_str(&args, "id")?.to_string();
     let accept_invalid_certs = args
@@ -392,6 +423,115 @@ pub async fn replay_flow(ctx: &Arc<ProbeContext>, args: Value) -> Result<ToolOut
         "headers": response.headers,
         "body": response.body,
     }))
+}
+
+pub async fn server_replay_flow(
+    ctx: &Arc<ProbeContext>,
+    args: Value,
+) -> Result<ToolOutcome, ToolError> {
+    let id = require_str(&args, "id")?.to_string();
+    let match_method = args
+        .get("match_method")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let match_query = args
+        .get("match_query")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let temporary = args
+        .get("temporary")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let ttl_secs = match args.get("ttl_secs") {
+        None | Some(Value::Null) => Some(relay_core_runtime::services::DEFAULT_RULE_TX_TTL_SECS),
+        Some(v) => {
+            Some(v.as_u64().ok_or_else(|| {
+                ToolError::invalid_arg("'ttl_secs' must be a non-negative integer")
+            })?)
+        }
+    };
+
+    let flow = ctx
+        .flows
+        .get_flow(&id)
+        .await
+        .ok_or_else(|| ToolError::not_found(format!("Flow not found: {id}")))?;
+
+    let (method, url, status) = match &flow.layer {
+        Layer::Http(http) => (
+            http.request.method.clone(),
+            http.request.url.to_string(),
+            http.response.as_ref().map(|r| r.status),
+        ),
+        _ => {
+            return Err(ToolError::invalid_arg(
+                "server_replay_flow only supports HTTP flows",
+            ));
+        }
+    };
+    let status = status
+        .ok_or_else(|| ToolError::invalid_arg("Flow has no recorded HTTP response to replay"))?;
+
+    let rule_id = format!("probe-server-replay-{id}");
+    let rule = relay_core_runtime::rule::build_server_replay_rule(
+        &flow,
+        relay_core_runtime::rule::ServerReplayRuleConfig {
+            rule_id: rule_id.clone(),
+            match_method,
+            match_query,
+        },
+    )
+    .map_err(ToolError::invalid_arg)?;
+
+    if temporary {
+        let info = ctx
+            .rules
+            .begin_rule_transaction_from(
+                relay_core_runtime::audit::AuditActor::Probe,
+                vec![rule],
+                ttl_secs,
+                Some(format!("server-replay:{id}")),
+            )
+            .await
+            .map_err(ToolError::invalid_arg)?;
+        ok_ack(
+            format!(
+                "Activated temporary server replay for {method} {url} (status {status}, tx: {}).",
+                info.transaction_id
+            ),
+            json!({
+                "rule_id": rule_id,
+                "transaction_id": info.transaction_id,
+                "flow_id": id,
+                "temporary": true,
+                "ttl_secs": info.ttl_secs,
+                "method": method,
+                "url": url,
+                "status": status,
+            }),
+        )
+    } else {
+        ctx.rules
+            .upsert_rule_from(
+                relay_core_runtime::audit::AuditActor::Probe,
+                "rule.server_replay",
+                rule_id.clone(),
+                json!({ "tool": "server_replay_flow", "flow_id": id }),
+                rule,
+            )
+            .await?;
+        ok_ack(
+            format!("Activated permanent server replay for {method} {url} (status {status})."),
+            json!({
+                "rule_id": rule_id,
+                "flow_id": id,
+                "temporary": false,
+                "method": method,
+                "url": url,
+                "status": status,
+            }),
+        )
+    }
 }
 
 pub fn export_har_schema() -> Tool {

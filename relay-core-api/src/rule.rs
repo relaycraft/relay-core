@@ -132,6 +132,24 @@ pub enum StringMatcher {
     Glob(String),
 }
 
+/// Fault behavior injected by [`Action::FaultInject`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FaultKind {
+    /// Drop the exchange (returns policy drop).
+    Drop,
+    /// Abort the exchange immediately.
+    Abort,
+    /// Truncate the HTTP response body to at most `max_bytes` bytes (`ResponseBody` stage).
+    TruncateBody { max_bytes: usize },
+    /// Terminate the exchange with an injected HTTP error status and optional plaintext body.
+    HttpError {
+        status: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+    },
+}
+
 // --- Actions ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,9 +160,25 @@ pub enum Action {
     Drop,
     /// Abort the connection (RST)
     Abort,
-    /// Delay execution (Latency Simulation)
+    /// Delay execution (Latency Simulation), with optional uniform jitter and reproducible seed.
     Delay {
         ms: u64,
+        /// Optional uniform jitter in `[0, jitter_ms]` added to `ms`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jitter_ms: Option<u64>,
+        /// Optional deterministic seed for reproducible jitter draws.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+    },
+    /// Probabilistic, optionally seeded fault injection (roadmap §12).
+    FaultInject {
+        /// Trigger probability in `[0.0, 1.0]`. Validated at rule load time.
+        probability: f64,
+        /// Fault behavior to inject when triggered.
+        fault: FaultKind,
+        /// Optional deterministic seed for reproducible fault draws across runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
     },
     /// Throttle bandwidth
     Throttle {

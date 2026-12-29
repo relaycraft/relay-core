@@ -37,6 +37,16 @@ pub struct MockResponseRuleConfig {
     pub body: String,
 }
 
+/// Options for turning a captured HTTP flow's recorded response into a server-side replay mock.
+#[derive(Debug, Clone)]
+pub struct ServerReplayRuleConfig {
+    pub rule_id: String,
+    /// Match the original HTTP method as well as the URL (default: true).
+    pub match_method: bool,
+    /// Require exact query-string match instead of matching any query on the same path (default: false).
+    pub match_query: bool,
+}
+
 impl InterceptRule {
     pub fn matches(&self, flow: &Flow, phase: &str) -> bool {
         if !self.active {
@@ -185,6 +195,94 @@ fn build_url_matcher(url_pattern: String) -> StringMatcher {
     } else {
         StringMatcher::Contains(url_pattern)
     }
+}
+
+/// Build a `MockResponse` rule that replays a captured HTTP flow's recorded response without
+/// contacting the upstream server (roadmap §13 server-side response replay).
+///
+/// Hop-by-hop headers and `content-length`/`content-encoding` are stripped because the captured
+/// response body is already stored decoded (or raw base64) and framing is recomputed on send.
+pub fn build_server_replay_rule(
+    flow: &Flow,
+    config: ServerReplayRuleConfig,
+) -> Result<Rule, String> {
+    let Layer::Http(http) = &flow.layer else {
+        return Err("server replay only supports HTTP flows".to_string());
+    };
+    let response = http
+        .response
+        .as_ref()
+        .ok_or_else(|| "flow has no recorded HTTP response to replay".to_string())?;
+
+    let full_url = http.request.url.to_string();
+    let url_filter = if config.match_query {
+        Filter::Url(StringMatcher::Exact(full_url.clone()))
+    } else {
+        let mut base = http.request.url.clone();
+        base.set_query(None);
+        base.set_fragment(None);
+        let base_str = base.to_string();
+        Filter::Or(vec![
+            Filter::Url(StringMatcher::Exact(base_str.clone())),
+            Filter::Url(StringMatcher::Prefix(format!("{base_str}?"))),
+        ])
+    };
+
+    let filter = if config.match_method {
+        Filter::And(vec![
+            url_filter,
+            Filter::Method(StringMatcher::Exact(http.request.method.clone())),
+        ])
+    } else {
+        url_filter
+    };
+
+    let mut headers = HashMap::new();
+    for (k, v) in &response.headers {
+        let lower = k.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "connection"
+                | "keep-alive"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "te"
+                | "trailers"
+                | "transfer-encoding"
+                | "upgrade"
+                | "content-length"
+                | "content-encoding"
+        ) {
+            continue;
+        }
+        headers.insert(k.clone(), v.clone());
+    }
+
+    let body = response.body.as_ref().and_then(|b| {
+        if b.content.is_empty() {
+            None
+        } else if b.encoding.eq_ignore_ascii_case("base64") {
+            Some(BodySource::Base64(b.content.clone()))
+        } else {
+            Some(BodySource::Text(b.content.clone()))
+        }
+    });
+
+    Ok(Rule {
+        id: config.rule_id,
+        name: format!("server-replay:{} {}", http.request.method, full_url),
+        active: true,
+        stage: RuleStage::RequestHeaders,
+        priority: 200,
+        termination: RuleTermination::Stop,
+        filter,
+        actions: vec![Action::MockResponse {
+            status: response.status,
+            headers,
+            body,
+        }],
+        constraints: None,
+    })
 }
 
 #[cfg(test)]

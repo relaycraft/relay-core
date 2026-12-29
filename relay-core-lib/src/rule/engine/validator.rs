@@ -1,5 +1,5 @@
 use crate::rule::engine::compiled::CompiledFilter;
-use crate::rule::model::{Action, RuleStage};
+use crate::rule::model::{Action, FaultKind, RuleStage};
 
 pub fn validate_filter_stage(filter: &CompiledFilter, stage: &RuleStage) -> bool {
     match filter {
@@ -39,6 +39,10 @@ pub fn validate_action_stage(action: &Action, stage: &RuleStage) -> bool {
             Action::Drop
                 | Action::Abort
                 | Action::Delay { .. }
+                | Action::FaultInject {
+                    fault: FaultKind::Drop | FaultKind::Abort,
+                    ..
+                }
                 | Action::Throttle { .. }
                 | Action::Tag { .. }
                 | Action::SetVariable { .. }
@@ -53,6 +57,10 @@ pub fn validate_action_stage(action: &Action, stage: &RuleStage) -> bool {
             Action::Drop
                 | Action::Abort
                 | Action::Delay { .. }
+                | Action::FaultInject {
+                    fault: FaultKind::Drop | FaultKind::Abort | FaultKind::HttpError { .. },
+                    ..
+                }
                 | Action::Throttle { .. }
                 | Action::Tag { .. }
                 | Action::SetVariable { .. }
@@ -71,7 +79,10 @@ pub fn validate_action_stage(action: &Action, stage: &RuleStage) -> bool {
         ),
         RuleStage::RequestBody => matches!(
             action,
-            Action::Drop | Action::Abort | Action::Delay { .. } | Action::Throttle { .. } |
+            Action::Drop | Action::Abort | Action::Delay { .. } | Action::FaultInject {
+                fault: FaultKind::Drop | FaultKind::Abort | FaultKind::HttpError { .. },
+                ..
+            } | Action::Throttle { .. } |
             Action::Tag { .. } | Action::SetVariable { .. } | Action::Inspect | Action::RateLimit { .. } |
             Action::SetRequestBody { .. } | Action::TransformRequestBody { .. } |
             // MockResponse in body stage implies aborting upstream and sending response
@@ -82,6 +93,10 @@ pub fn validate_action_stage(action: &Action, stage: &RuleStage) -> bool {
             Action::Drop
                 | Action::Abort
                 | Action::Delay { .. }
+                | Action::FaultInject {
+                    fault: FaultKind::Drop | FaultKind::Abort | FaultKind::HttpError { .. },
+                    ..
+                }
                 | Action::Throttle { .. }
                 | Action::Tag { .. }
                 | Action::SetVariable { .. }
@@ -98,6 +113,7 @@ pub fn validate_action_stage(action: &Action, stage: &RuleStage) -> bool {
             Action::Drop
                 | Action::Abort
                 | Action::Delay { .. }
+                | Action::FaultInject { .. }
                 | Action::Throttle { .. }
                 | Action::Tag { .. }
                 | Action::SetVariable { .. }
@@ -111,6 +127,10 @@ pub fn validate_action_stage(action: &Action, stage: &RuleStage) -> bool {
             Action::Drop
                 | Action::Abort
                 | Action::Delay { .. }
+                | Action::FaultInject {
+                    fault: FaultKind::Drop | FaultKind::Abort,
+                    ..
+                }
                 | Action::Throttle { .. }
                 | Action::Tag { .. }
                 | Action::SetVariable { .. }

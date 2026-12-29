@@ -24,6 +24,7 @@ pub fn router(ctx: Arc<HttpApiContext>) -> Router {
         .route("/api/v1/flows/{id}/events", get(replay_flow_events))
         .route("/api/v1/flows/{id}", get(get_flow))
         .route("/api/v1/flows/{id}/replay", post(replay_flow))
+        .route("/api/v1/flows/{id}/server-replay", post(server_replay_flow))
         .with_state(ctx)
 }
 
@@ -308,6 +309,133 @@ async fn replay_flow(
         "headers": response.headers,
         "body": response.body,
     })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerReplayRequest {
+    #[serde(default = "default_true")]
+    match_method: bool,
+    #[serde(default)]
+    match_query: bool,
+    #[serde(default)]
+    temporary: bool,
+    #[serde(default)]
+    ttl_secs: Option<u64>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+impl Default for ServerReplayRequest {
+    fn default() -> Self {
+        Self {
+            match_method: true,
+            match_query: false,
+            temporary: false,
+            ttl_secs: None,
+            note: None,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// POST /api/v1/flows/{id}/server-replay — serve a captured HTTP flow's recorded response as a mock rule.
+///
+/// When `temporary: true` or `ttl_secs` is provided, the rule is installed inside a scoped temporary
+/// rule transaction so it auto-cleans on expiry or explicit rollback.
+async fn server_replay_flow(
+    State(ctx): State<Arc<HttpApiContext>>,
+    Path(id): Path<String>,
+    body: Option<Json<ServerReplayRequest>>,
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let flow = ctx
+        .flows
+        .get_flow(&id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, format!("Flow {id} not found")))?;
+
+    let (method, url, status) = match &flow.layer {
+        Layer::Http(http) => (
+            http.request.method.clone(),
+            http.request.url.to_string(),
+            http.response.as_ref().map(|r| r.status),
+        ),
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Server replay only supports HTTP flows".to_string(),
+            ));
+        }
+    };
+    let status = status.ok_or((
+        StatusCode::BAD_REQUEST,
+        "Flow has no recorded HTTP response to replay".to_string(),
+    ))?;
+
+    let rule_id = format!("server-replay-{id}");
+    let rule = relay_core_runtime::rule::build_server_replay_rule(
+        &flow,
+        relay_core_runtime::rule::ServerReplayRuleConfig {
+            rule_id: rule_id.clone(),
+            match_method: req.match_method,
+            match_query: req.match_query,
+        },
+    )
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    if req.temporary || req.ttl_secs.is_some() {
+        let ttl = req
+            .ttl_secs
+            .or(Some(relay_core_runtime::services::DEFAULT_RULE_TX_TTL_SECS));
+        let info = ctx
+            .rules
+            .begin_rule_transaction_from(
+                relay_core_runtime::audit::AuditActor::Http,
+                vec![rule],
+                ttl,
+                req.note.or_else(|| Some(format!("server-replay:{id}"))),
+            )
+            .await
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        Ok((
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "rule_id": rule_id,
+                "transaction_id": info.transaction_id,
+                "temporary": true,
+                "ttl_secs": info.ttl_secs,
+                "flow_id": id,
+                "method": method,
+                "url": url,
+                "status": status,
+            })),
+        ))
+    } else {
+        ctx.rules
+            .upsert_rule_from(
+                relay_core_runtime::audit::AuditActor::Http,
+                "rule.server_replay",
+                rule_id.clone(),
+                serde_json::json!({ "route": "/api/v1/flows/{id}/server-replay", "flow_id": id }),
+                rule,
+            )
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "rule_id": rule_id,
+                "temporary": false,
+                "flow_id": id,
+                "method": method,
+                "url": url,
+                "status": status,
+            })),
+        ))
+    }
 }
 
 /// GET /api/v1/flows/{id}/har — export a single flow as HAR entry

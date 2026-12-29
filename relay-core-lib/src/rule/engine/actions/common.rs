@@ -1,10 +1,88 @@
 use crate::rule::engine::actions::ActionOutcome;
 use crate::rule::engine::actions::utils::substitute_variables;
 use crate::rule::engine::executor::ExecutionContext;
-use crate::rule::model::{Action, TerminalReason};
-use relay_core_api::flow::{Flow, Layer};
+use crate::rule::model::{Action, FaultKind, TerminalReason};
+use data_encoding::BASE64;
+use relay_core_api::flow::{BodyData, Flow, HttpResponse, Layer, ResponseTiming};
 use std::net::IpAddr;
 use url::{Host, Url};
+
+/// SplitMix64 mixing function for deterministic, zero-dependency fault & jitter draws.
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+async fn deterministic_u64(
+    seed: Option<u64>,
+    namespace: &str,
+    flow: &Flow,
+    ctx: &ExecutionContext,
+) -> u64 {
+    match seed {
+        Some(s) => {
+            let seq = ctx
+                .state_store
+                .increment_counter(
+                    &format!("{namespace}:{s}"),
+                    std::time::Duration::from_secs(86_400),
+                )
+                .await;
+            splitmix64(s ^ splitmix64(seq))
+        }
+        None => {
+            let raw = flow.id.as_u128();
+            splitmix64((raw as u64) ^ ((raw >> 64) as u64))
+        }
+    }
+}
+
+fn u64_to_unit_f64(bits: u64) -> f64 {
+    // Upper 53 bits -> uniform in [0.0, 1.0).
+    ((bits >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+}
+
+fn truncate_body_data(body: &BodyData, max_bytes: usize) -> BodyData {
+    if body.encoding.eq_ignore_ascii_case("base64") {
+        let Ok(mut raw) = BASE64.decode(body.content.as_bytes()) else {
+            return body.clone();
+        };
+        if raw.len() > max_bytes {
+            raw.truncate(max_bytes);
+        }
+        let len = raw.len() as u64;
+        return BodyData {
+            encoding: "base64".to_string(),
+            content: BASE64.encode(&raw),
+            size: len,
+            grpc: None,
+        };
+    }
+
+    let raw = body.content.as_bytes();
+    if raw.len() <= max_bytes {
+        return body.clone();
+    }
+    // Slice raw bytes to exact `max_bytes`. If valid UTF-8, preserve utf-8; otherwise store base64
+    // so the wire sender emits exact `max_bytes` bytes without panicking on a split codepoint.
+    let slice = &raw[..max_bytes];
+    match std::str::from_utf8(slice) {
+        Ok(text) => BodyData {
+            encoding: "utf-8".to_string(),
+            content: text.to_string(),
+            size: slice.len() as u64,
+            grpc: None,
+        },
+        Err(_) => BodyData {
+            encoding: "base64".to_string(),
+            content: BASE64.encode(slice),
+            size: slice.len() as u64,
+            grpc: None,
+        },
+    }
+}
 
 fn authority_for_host_header(url: &Url) -> Option<String> {
     let host = url.host()?;
@@ -82,9 +160,95 @@ pub async fn execute(
         Action::Drop => ActionOutcome::Terminated(TerminalReason::Drop),
         Action::Abort => ActionOutcome::Terminated(TerminalReason::Abort),
         Action::Inspect => ActionOutcome::Terminated(TerminalReason::Inspect),
-        Action::Delay { ms } => {
-            tokio::time::sleep(tokio::time::Duration::from_millis(*ms)).await;
+        Action::Delay {
+            ms,
+            jitter_ms,
+            seed,
+        } => {
+            let extra = match jitter_ms {
+                Some(j) if *j > 0 => {
+                    let draw = deterministic_u64(*seed, "delay", flow, ctx).await;
+                    draw % (*j + 1)
+                }
+                _ => 0,
+            };
+            let total_ms = ms.saturating_add(extra);
+            tokio::time::sleep(tokio::time::Duration::from_millis(total_ms)).await;
             ActionOutcome::Continue
+        }
+        Action::FaultInject {
+            probability,
+            fault,
+            seed,
+        } => {
+            let triggered = if *probability <= 0.0 {
+                false
+            } else if *probability >= 1.0 {
+                true
+            } else {
+                let draw = deterministic_u64(*seed, "fault", flow, ctx).await;
+                u64_to_unit_f64(draw) < *probability
+            };
+            if !triggered {
+                return ActionOutcome::Continue;
+            }
+            match fault {
+                FaultKind::Drop => {
+                    flow.tags.push("fault:drop".to_string());
+                    ActionOutcome::Terminated(TerminalReason::Drop)
+                }
+                FaultKind::Abort => {
+                    flow.tags.push("fault:abort".to_string());
+                    ActionOutcome::Terminated(TerminalReason::Abort)
+                }
+                FaultKind::TruncateBody { max_bytes } => {
+                    if let Layer::Http(http) = &mut flow.layer
+                        && let Some(res) = &mut http.response
+                        && let Some(body) = &res.body
+                    {
+                        res.body = Some(truncate_body_data(body, *max_bytes));
+                        flow.tags.push("fault:truncated-body".to_string());
+                    }
+                    ActionOutcome::Continue
+                }
+                FaultKind::HttpError { status, body } => {
+                    if let Layer::Http(http) = &mut flow.layer {
+                        let body_text = body.clone().unwrap_or_default();
+                        let body_data = if body_text.is_empty() {
+                            None
+                        } else {
+                            Some(BodyData {
+                                encoding: "utf-8".to_string(),
+                                size: body_text.len() as u64,
+                                content: body_text,
+                                grpc: None,
+                            })
+                        };
+                        http.response = Some(HttpResponse {
+                            status: *status,
+                            status_text: format!("Injected Fault {status}"),
+                            version: "HTTP/1.1".to_string(),
+                            headers: vec![
+                                ("Content-Type".to_string(), "text/plain".to_string()),
+                                ("X-RelayCore-Fault".to_string(), "http_error".to_string()),
+                            ],
+                            cookies: vec![],
+                            body: body_data,
+                            trailers: vec![],
+                            timing: ResponseTiming {
+                                time_to_first_byte: Some(0),
+                                time_to_last_byte: Some(0),
+                                connect_time_ms: None,
+                                ssl_time_ms: None,
+                            },
+                            sse_events: Vec::new(),
+                            upstream_certificates: Vec::new(),
+                        });
+                    }
+                    flow.tags.push(format!("fault:http-{status}"));
+                    ActionOutcome::Terminated(TerminalReason::Mock)
+                }
+            }
         }
         Action::SetVariable { name, value } => {
             let val = substitute_variables(value, flow, ctx, None);
