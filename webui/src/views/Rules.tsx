@@ -1,7 +1,16 @@
 import { createSignal, createEffect, For, Show } from 'solid-js';
 import { store } from '@/lib/store';
-import { listRules, putRule, deleteRule, quickMock } from '@/lib/api';
-import type { Rule, RuleStage } from '@/types/api';
+import {
+  listRules,
+  putRule,
+  deleteRule,
+  quickMock,
+  listRuleTransactions,
+  rollbackRuleTransaction,
+  commitRuleTransaction,
+} from '@/lib/api';
+import { formatTtlRemaining } from '@/lib/ruleDiff';
+import type { Rule, RuleTransactionInfo } from '@/types/api';
 
 const EMPTY_RULE: Rule = {
   id: '',
@@ -16,6 +25,7 @@ const EMPTY_RULE: Rule = {
 
 export default function RulesView() {
   const [rules, setRules] = createSignal<Rule[]>([]);
+  const [transactions, setTransactions] = createSignal<RuleTransactionInfo[]>([]);
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const [editorContent, setEditorContent] = createSignal('');
   const [error, setError] = createSignal('');
@@ -34,9 +44,33 @@ export default function RulesView() {
 
   async function refreshRules() {
     try {
-      const list = await listRules();
+      const [list, txList] = await Promise.all([
+        listRules(),
+        listRuleTransactions().catch(() => ({ count: 0, transactions: [] })),
+      ]);
       setRules(list);
+      setTransactions(txList.transactions);
     } catch {}
+  }
+
+  async function handleRollbackTx(txId: string) {
+    setError('');
+    try {
+      await rollbackRuleTransaction(txId);
+      refreshRules();
+    } catch (e: unknown) {
+      setError(String(e));
+    }
+  }
+
+  async function handleCommitTx(txId: string) {
+    setError('');
+    try {
+      await commitRuleTransaction(txId);
+      refreshRules();
+    } catch (e: unknown) {
+      setError(String(e));
+    }
   }
 
   function selectRule(rule: Rule) {
@@ -161,6 +195,56 @@ export default function RulesView() {
             Mock
           </button>
         </div>
+
+        {/* Active temporary rule transactions */}
+        <Show when={transactions().length > 0}>
+          <div class="p-2 border-b border-border bg-warn/5 space-y-1.5">
+            <div class="flex items-center justify-between text-[12px]">
+              <span class="font-bold text-warn">
+                Temporary Rules ({transactions().length})
+              </span>
+              <button
+                class="text-[11px] text-text-dim hover:text-text"
+                onClick={refreshRules}
+              >
+                Refresh
+              </button>
+            </div>
+            <For each={transactions()}>
+              {(tx) => (
+                <div class="rounded border border-warn/30 bg-surface p-1.5 space-y-1 text-[11px]">
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="font-mono text-text truncate" title={tx.rule_ids.join(', ')}>
+                      {tx.rule_ids.join(', ')}
+                    </span>
+                    <span class="shrink-0 text-warn">
+                      {formatTtlRemaining(tx.expires_at_ms)}
+                    </span>
+                  </div>
+                  <Show when={tx.note}>
+                    <div class="text-text-dim truncate">{tx.note}</div>
+                  </Show>
+                  <div class="flex gap-1">
+                    <button
+                      class="flex-1 px-1.5 py-0.5 rounded bg-accent/20 text-accent hover:bg-accent/30 font-semibold"
+                      onClick={() => handleCommitTx(tx.transaction_id)}
+                      title="Keep these rules permanently and cancel auto-rollback"
+                    >
+                      Commit
+                    </button>
+                    <button
+                      class="flex-1 px-1.5 py-0.5 rounded bg-error/20 text-error hover:bg-error/30 font-semibold"
+                      onClick={() => handleRollbackTx(tx.transaction_id)}
+                      title="Remove these temporary rules and restore prior rules"
+                    >
+                      Rollback
+                    </button>
+                  </div>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
 
         {/* Rule list */}
         <div class="flex-1 overflow-y-auto">

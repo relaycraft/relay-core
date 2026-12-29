@@ -1,12 +1,13 @@
 import { createSignal, createResource, createMemo, createEffect, on, Show, For, Switch, Match, ErrorBoundary } from 'solid-js';
-import { getFlow, getFlowRuleTrace, inspectFlow, replayFlow, serverReplayFlow, exportFlowHar } from '@/lib/api';
+import { getFlow, getFlowRuleTrace, inspectFlow, explainFlowRules, replayFlow, serverReplayFlow, exportFlowHar } from '@/lib/api';
 import { bodyBytes, decodeBodyText } from '@/lib/bodyText';
 import { buildCurlCommand } from '@/lib/flowActions';
 import { flowTrace } from '@/lib/flowTrace';
 import { grpcOutcome } from '@/lib/flowSummary';
+import { summarizeMutationDiff } from '@/lib/ruleDiff';
 import { formatSemanticJson, hasRichSemanticView, semanticBadgeLabel } from '@/lib/semanticView';
 import { store } from '@/lib/store';
-import type { Flow, HttpLayer, HttpResponse, BodyData, BodyInspection, FlowInspection } from '@/types/api';
+import type { Flow, HttpLayer, HttpResponse, BodyData, BodyInspection, FlowInspection, FlowMutationDiff } from '@/types/api';
 import { parseSseEvent, selectSseEvents, type SseEventRecord } from '@/lib/sseEvents';
 import { toPem } from '@/lib/certificate';
 import { describeRuleEvaluation } from '@/lib/ruleTrace';
@@ -1013,8 +1014,157 @@ function TraceView(props: { flow: Flow }) {
     },
   );
 
+  const [dryRunDiff, setDryRunDiff] = createSignal<FlowMutationDiff | null>(null);
+  const [dryRunLoading, setDryRunLoading] = createSignal(false);
+  const [dryRunError, setDryRunError] = createSignal<string | null>(null);
+
+  createEffect(
+    on(
+      () => props.flow.id,
+      () => {
+        setDryRunDiff(null);
+        setDryRunError(null);
+      },
+      { defer: true },
+    ),
+  );
+
+  async function handleDryRun() {
+    setDryRunLoading(true);
+    setDryRunError(null);
+    try {
+      const diff = await explainFlowRules(props.flow.id);
+      setDryRunDiff(diff);
+    } catch (e) {
+      setDryRunError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDryRunLoading(false);
+    }
+  }
+
   return (
-    <div class="text-xs">
+    <div class="text-xs space-y-3">
+      {/* On-demand dry-run rule simulation (before/after mutation diff) */}
+      <div class="rounded-md border border-border/60 bg-surface-alt/40 p-2 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-accent text-[13px] font-bold">Dry-Run Rule Diff</span>
+          <button
+            class="px-2 py-0.5 rounded bg-accent/20 text-accent hover:bg-accent/30 text-[12px] font-semibold transition-colors disabled:opacity-50"
+            disabled={dryRunLoading()}
+            onClick={handleDryRun}
+          >
+            {dryRunLoading() ? 'Simulating...' : 'Simulate active rules'}
+          </button>
+        </div>
+        <Show when={dryRunError()}>
+          {(err) => <div class="text-error break-all">{err()}</div>}
+        </Show>
+        <Show when={dryRunDiff()}>
+          {(diff) => (
+            <div class="space-y-1.5 text-[12px]">
+              <div class="text-text font-medium">{summarizeMutationDiff(diff())}</div>
+              <Show when={diff().request}>
+                {(req) => (
+                  <Show
+                    when={
+                      req().method_changed ||
+                      req().url_changed ||
+                      (req().headers_added?.length ?? 0) > 0 ||
+                      (req().headers_removed?.length ?? 0) > 0 ||
+                      (req().headers_changed?.length ?? 0) > 0 ||
+                      req().body_changed
+                    }
+                  >
+                    <div class="rounded border border-border/50 bg-surface p-2 space-y-1 font-mono text-[11px]">
+                      <div class="text-text-dim font-sans font-semibold">Request diff</div>
+                      <Show when={req().url_changed}>
+                        {(u) => (
+                          <div class="break-all">
+                            <span class="text-error">- {u()[0]}</span>
+                            <br />
+                            <span class="text-ok">+ {u()[1]}</span>
+                          </div>
+                        )}
+                      </Show>
+                      <For each={req().headers_added ?? []}>
+                        {([k, v]) => <div class="text-ok break-all">+ {k}: {v}</div>}
+                      </For>
+                      <For each={req().headers_removed ?? []}>
+                        {([k, v]) => <div class="text-error break-all">- {k}: {v}</div>}
+                      </For>
+                      <For each={req().headers_changed ?? []}>
+                        {(chg) => (
+                          <div class="break-all">
+                            <span class="text-error">- {chg.name}: {chg.before.join(', ')}</span>
+                            <br />
+                            <span class="text-ok">+ {chg.name}: {chg.after.join(', ')}</span>
+                          </div>
+                        )}
+                      </For>
+                      <Show when={req().body_changed}>
+                        <div class="text-warn">Request body modified</div>
+                      </Show>
+                    </div>
+                  </Show>
+                )}
+              </Show>
+              <Show when={diff().response}>
+                {(res) => (
+                  <Show
+                    when={
+                      res().status_changed ||
+                      (res().headers_added?.length ?? 0) > 0 ||
+                      (res().headers_removed?.length ?? 0) > 0 ||
+                      (res().headers_changed?.length ?? 0) > 0 ||
+                      res().body_changed
+                    }
+                  >
+                    <div class="rounded border border-border/50 bg-surface p-2 space-y-1 font-mono text-[11px]">
+                      <div class="text-text-dim font-sans font-semibold">Response diff</div>
+                      <Show when={res().status_changed}>
+                        {(st) => (
+                          <div>
+                            status: <span class="text-error">{st()[0] ?? '-'}</span> →{' '}
+                            <span class="text-ok">{st()[1] ?? '-'}</span>
+                          </div>
+                        )}
+                      </Show>
+                      <For each={res().headers_added ?? []}>
+                        {([k, v]) => <div class="text-ok break-all">+ {k}: {v}</div>}
+                      </For>
+                      <For each={res().headers_removed ?? []}>
+                        {([k, v]) => <div class="text-error break-all">- {k}: {v}</div>}
+                      </For>
+                      <For each={res().headers_changed ?? []}>
+                        {(chg) => (
+                          <div class="break-all">
+                            <span class="text-error">- {chg.name}: {chg.before.join(', ')}</span>
+                            <br />
+                            <span class="text-ok">+ {chg.name}: {chg.after.join(', ')}</span>
+                          </div>
+                        )}
+                      </For>
+                      <Show when={res().body_changed}>
+                        <div class="space-y-1">
+                          <Show when={res().body_after_preview}>
+                            {(after) => (
+                              <pre class="p-1.5 rounded bg-surface-alt whitespace-pre-wrap break-all text-ok">
+                                {after()}
+                              </pre>
+                            )}
+                          </Show>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
+                )}
+              </Show>
+            </div>
+          )}
+        </Show>
+      </div>
+
+      <div>
       <Show when={notices().length > 0}>
         <h3 class="text-accent text-[13px] font-bold mb-1">Lifecycle</h3>
         <For each={notices()}>
@@ -1071,6 +1221,7 @@ function TraceView(props: { flow: Flow }) {
           )}
         </For>
       </Show>
+      </div>
     </div>
   );
 }

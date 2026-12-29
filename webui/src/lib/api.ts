@@ -41,6 +41,16 @@ export function inspectFlow(id: string): Promise<import('@/types/api').FlowInspe
   return request(`${BASE}/flows/${encodeURIComponent(id)}/inspect`);
 }
 
+export function explainFlowRules(
+  id: string,
+  rules?: Rule[],
+): Promise<import('@/types/api').FlowMutationDiff> {
+  return request(`${BASE}/flows/${encodeURIComponent(id)}/explain-rules`, {
+    method: 'POST',
+    body: JSON.stringify(rules ? { rules } : {}),
+  });
+}
+
 export function getFlowRuleTrace(id: string): Promise<import('@/types/api').FlowRuleTrace> {
   return request(`${BASE}/flows/${encodeURIComponent(id)}/trace`);
 }
@@ -92,6 +102,26 @@ export function quickMock(params: {
   return request(`${BASE}/mock`, {
     method: 'POST',
     body: JSON.stringify(params),
+  });
+}
+
+export function listRuleTransactions(): Promise<import('@/types/api').RuleTransactionList> {
+  return request(`${BASE}/rules/transactions`);
+}
+
+export function rollbackRuleTransaction(
+  id: string,
+): Promise<import('@/types/api').RuleTransactionRollback> {
+  return request(`${BASE}/rules/transactions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function commitRuleTransaction(
+  id: string,
+): Promise<import('@/types/api').RuleTransactionInfo> {
+  return request(`${BASE}/rules/transactions/${encodeURIComponent(id)}/commit`, {
+    method: 'POST',
   });
 }
 

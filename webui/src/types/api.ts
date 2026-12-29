@@ -117,6 +117,68 @@ export interface FlowInspection {
   response?: BodyInspection | null;
 }
 
+export interface HeaderChange {
+  name: string;
+  before: string[];
+  after: string[];
+}
+
+export interface HttpRequestDiff {
+  method_changed?: [string, string] | null;
+  url_changed?: [string, string] | null;
+  headers_added?: [string, string][];
+  headers_removed?: [string, string][];
+  headers_changed?: HeaderChange[];
+  body_changed: boolean;
+  body_before_preview?: string | null;
+  body_after_preview?: string | null;
+}
+
+export interface HttpResponseDiff {
+  status_changed?: [number | null, number | null] | null;
+  headers_added?: [string, string][];
+  headers_removed?: [string, string][];
+  headers_changed?: HeaderChange[];
+  body_changed: boolean;
+  body_before_preview?: string | null;
+  body_after_preview?: string | null;
+}
+
+export interface FlowMutationDiff {
+  flow_id: string;
+  dry_run: boolean;
+  has_changes: boolean;
+  matched_rules?: string[];
+  terminated: boolean;
+  terminated_by?: string | null;
+  termination_reason?: string | null;
+  request?: HttpRequestDiff | null;
+  response?: HttpResponseDiff | null;
+  tags_added?: string[];
+  tags_removed?: string[];
+}
+
+export interface RuleTransactionInfo {
+  transaction_id: string;
+  rule_ids: string[];
+  overwritten_rule_ids: string[];
+  created_at_ms: number;
+  expires_at_ms?: number | null;
+  ttl_secs?: number | null;
+  note?: string | null;
+}
+
+export interface RuleTransactionList {
+  count: number;
+  transactions: RuleTransactionInfo[];
+}
+
+export interface RuleTransactionRollback {
+  transaction_id: string;
+  removed_rule_ids: string[];
+  restored_rule_ids: string[];
+}
+
 /** One length-prefixed message inside a gRPC body. */
 export interface GrpcMessage {
   index: number;
