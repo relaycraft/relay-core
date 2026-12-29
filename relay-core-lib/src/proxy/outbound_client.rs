@@ -54,14 +54,45 @@ pub struct HandshakeMeta {
 /// A connector that speaks TCP and (for `https`) TLS, recording how long each step took.
 #[derive(Clone)]
 pub struct TlsTransport {
-    config: Arc<ClientConfig>,
+    default_config: Arc<ClientConfig>,
+    per_host: Arc<Vec<(String, Arc<ClientConfig>)>>,
 }
 
 impl TlsTransport {
     pub fn new(config: ClientConfig) -> Self {
         Self {
-            config: Arc::new(config),
+            default_config: Arc::new(config),
+            per_host: Arc::new(Vec::new()),
         }
+    }
+
+    /// Build a transport that uses host-specific `ClientConfig`s (e.g. per-host mTLS client
+    /// certificates) before falling back to `default_config`.
+    pub fn with_per_host(
+        default_config: ClientConfig,
+        per_host: Vec<(String, ClientConfig)>,
+    ) -> Self {
+        Self {
+            default_config: Arc::new(default_config),
+            per_host: Arc::new(
+                per_host
+                    .into_iter()
+                    .map(|(pattern, cfg)| (pattern, Arc::new(cfg)))
+                    .collect(),
+            ),
+        }
+    }
+
+    fn select_config(&self, host: Option<&str>) -> Arc<ClientConfig> {
+        if let Some(raw_host) = host {
+            let clean = host_without_brackets(raw_host);
+            for (pattern, cfg) in self.per_host.iter() {
+                if crate::proxy::upstream_tls::host_matches_pattern(pattern, clean) {
+                    return cfg.clone();
+                }
+            }
+        }
+        self.default_config.clone()
     }
 }
 
@@ -77,7 +108,7 @@ impl Service<Uri> for TlsTransport {
     }
 
     fn call(&mut self, uri: Uri) -> Self::Future {
-        let config = self.config.clone();
+        let config = self.select_config(uri.host());
         Box::pin(async move { open(uri, config).await })
     }
 }

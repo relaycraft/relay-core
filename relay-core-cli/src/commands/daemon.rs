@@ -505,6 +505,7 @@ fn apply_startup_policy(state: &Arc<CoreState>, options: &DaemonOptions) -> Resu
                 verification: relay_core_api::policy::UpstreamTlsVerification::CustomCa {
                     path: path.clone(),
                 },
+                ..Default::default()
             });
             described.push("--upstream-ca");
         }
@@ -518,6 +519,7 @@ fn apply_startup_policy(state: &Arc<CoreState>, options: &DaemonOptions) -> Resu
                 verification: relay_core_api::policy::UpstreamTlsVerification::Insecure {
                     reason: reason.clone(),
                 },
+                ..Default::default()
             });
             described.push("--upstream-insecure");
         }

@@ -7,7 +7,7 @@
 use rcgen::generate_simple_self_signed;
 use relay_core_api::flow::FlowUpdate;
 use relay_core_api::policy::{
-    ProxyPolicy, UpstreamProxyConfig, UpstreamTlsPolicy, UpstreamTlsVerification,
+    ClientCertRule, ProxyPolicy, UpstreamProxyConfig, UpstreamTlsPolicy, UpstreamTlsVerification,
 };
 use relay_core_lib::capture::TcpCaptureSource;
 use relay_core_lib::interceptor::NoOpInterceptor;
@@ -292,6 +292,7 @@ async fn a_custom_ca_bundle_is_what_makes_the_target_trusted() {
             verification: UpstreamTlsVerification::CustomCa {
                 path: ca_path.clone(),
             },
+            ..UpstreamTlsPolicy::default()
         },
         ..ProxyPolicy::default()
     };
@@ -314,6 +315,7 @@ async fn an_explicit_insecure_policy_accepts_the_certificate() {
             verification: UpstreamTlsVerification::Insecure {
                 reason: "lab fixture with a self-signed certificate".to_string(),
             },
+            ..UpstreamTlsPolicy::default()
         },
         ..ProxyPolicy::default()
     };
@@ -343,6 +345,7 @@ async fn a_custom_ca_does_not_fall_back_to_the_native_roots() {
             verification: UpstreamTlsVerification::CustomCa {
                 path: ca_path.clone(),
             },
+            ..UpstreamTlsPolicy::default()
         },
         ..ProxyPolicy::default()
     };
@@ -375,6 +378,7 @@ async fn tightening_or_relaxing_verification_applies_without_a_restart() {
                 verification: UpstreamTlsVerification::Insecure {
                     reason: "live update fixture".to_string(),
                 },
+                ..UpstreamTlsPolicy::default()
             },
             ..ProxyPolicy::default()
         })
@@ -408,6 +412,7 @@ async fn an_https_parent_proxy_follows_the_same_trust_policy() {
             verification: UpstreamTlsVerification::Insecure {
                 reason: "self-signed parent fixture".to_string(),
             },
+            ..UpstreamTlsPolicy::default()
         },
         ..ProxyPolicy::default()
     };
@@ -451,6 +456,7 @@ async fn a_new_tls_connection_records_timing_and_the_peer_chain() {
             verification: UpstreamTlsVerification::Insecure {
                 reason: "self-signed fixture".to_string(),
             },
+            ..UpstreamTlsPolicy::default()
         },
         ..ProxyPolicy::default()
     };
@@ -493,5 +499,152 @@ async fn a_new_tls_connection_records_timing_and_the_peer_chain() {
     assert!(
         !chain.is_empty(),
         "the peer chain must be recorded when this engine performed the handshake"
+    );
+}
+
+/// Real wire-level mTLS E2E: an upstream server requiring client certificate authentication must
+/// reject connections without a matching `client_certs` rule and accept connections when a
+/// matching per-host client certificate is configured in `UpstreamTlsPolicy`.
+#[tokio::test]
+async fn per_host_mtls_client_cert_authenticates_to_requiring_upstream() {
+    init_crypto();
+
+    // 1. Generate a client CA + client leaf cert (with ClientAuth EKU).
+    let mut ca_params = rcgen::CertificateParams::default();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_key = rcgen::KeyPair::generate().expect("client CA key");
+    let ca_cert = ca_params.self_signed(&ca_key).expect("client CA cert");
+
+    let mut client_params = rcgen::CertificateParams::new(vec!["relay-client".to_string()])
+        .expect("client cert params");
+    client_params
+        .extended_key_usages
+        .push(rcgen::ExtendedKeyUsagePurpose::ClientAuth);
+    let client_key = rcgen::KeyPair::generate().expect("client key");
+    let client_cert = client_params
+        .signed_by(&client_key, &ca_cert, &ca_key)
+        .expect("sign client cert");
+
+    // 2. Spawn an upstream TLS server that mandates a client certificate signed by `ca_cert`.
+    let server_cert =
+        generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+            .expect("server cert");
+    let server_key =
+        rustls::pki_types::PrivateKeyDer::Pkcs8(server_cert.key_pair.serialize_der().into());
+
+    let mut client_roots = rustls::RootCertStore::empty();
+    client_roots
+        .add(ca_cert.der().clone())
+        .expect("add client CA");
+    let client_verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(client_roots),
+        relay_core_lib::tls::default_crypto_provider(),
+    )
+    .build()
+    .expect("build client verifier");
+
+    let server_config =
+        ServerConfig::builder_with_provider(relay_core_lib::tls::default_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(client_verifier)
+            .with_single_cert(vec![server_cert.cert.der().clone()], server_key)
+            .expect("mTLS server config");
+    let acceptor = TlsAcceptor::from(Arc::new(server_config));
+
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind mTLS upstream");
+    let upstream_port = listener.local_addr().unwrap().port();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut stream) = acceptor.accept(socket).await else {
+                    return;
+                };
+                let mut buf = vec![0u8; 4096];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let body = "MTLS-VERIFIED";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    // Write client cert/key & server CA PEM files to temp dir.
+    let dir = std::env::temp_dir();
+    let uid = uuid::Uuid::new_v4();
+    let server_ca_path = dir.join(format!("relaycore-mtls-server-ca-{uid}.pem"));
+    let client_cert_path = dir.join(format!("relaycore-mtls-client-cert-{uid}.pem"));
+    let client_key_path = dir.join(format!("relaycore-mtls-client-key-{uid}.pem"));
+    std::fs::write(&server_ca_path, server_cert.cert.pem()).unwrap();
+    std::fs::write(&client_cert_path, client_cert.pem()).unwrap();
+    std::fs::write(&client_key_path, client_key.serialize_pem()).unwrap();
+
+    // Case A: Non-matching host rule -> upstream rejects TLS handshake.
+    let unmatched_policy = ProxyPolicy {
+        upstream_tls: UpstreamTlsPolicy {
+            verification: UpstreamTlsVerification::CustomCa {
+                path: server_ca_path.clone(),
+            },
+            client_certs: vec![ClientCertRule {
+                host: "unrelated.internal".to_string(),
+                cert_path: client_cert_path.clone(),
+                key_path: client_key_path.clone(),
+            }],
+        },
+        ..ProxyPolicy::default()
+    };
+    let proxy_unmatched = start_proxy_with(unmatched_policy).await;
+    let (status_unmatched, body_unmatched) =
+        request_through_proxy(proxy_unmatched, upstream_port).await;
+    assert_ne!(
+        status_unmatched, 200,
+        "upstream requiring mTLS must reject when no client_certs rule matches: {body_unmatched}"
+    );
+
+    // Case B: Matching host rule (`localhost`) -> mTLS succeeds and returns 200.
+    let matched_policy = ProxyPolicy {
+        upstream_tls: UpstreamTlsPolicy {
+            verification: UpstreamTlsVerification::CustomCa {
+                path: server_ca_path.clone(),
+            },
+            client_certs: vec![ClientCertRule {
+                host: "localhost".to_string(),
+                cert_path: client_cert_path.clone(),
+                key_path: client_key_path.clone(),
+            }],
+        },
+        ..ProxyPolicy::default()
+    };
+    let proxy_matched = start_proxy_with(matched_policy).await;
+    let (status_matched, body_matched) = request_through_proxy(proxy_matched, upstream_port).await;
+
+    let _ = std::fs::remove_file(&server_ca_path);
+    let _ = std::fs::remove_file(&client_cert_path);
+    let _ = std::fs::remove_file(&client_key_path);
+
+    assert_eq!(
+        status_matched, 200,
+        "matching per-host mTLS client cert must authenticate cleanly: {body_matched}"
+    );
+    assert!(
+        body_matched.contains("MTLS-VERIFIED"),
+        "expected MTLS-VERIFIED body, got {body_matched}"
     );
 }

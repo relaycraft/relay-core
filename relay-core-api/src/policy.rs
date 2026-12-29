@@ -323,6 +323,19 @@ impl TlsPolicy {
     }
 }
 
+/// Client certificate and private key presented when dialing matching HTTPS targets (mTLS).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientCertRule {
+    /// Target host matcher: exact host/IP (`api.internal`, `127.0.0.1`), wildcard (`*.corp.local`),
+    /// or `"*"` for any target.
+    pub host: String,
+    /// Path to a PEM-encoded client certificate chain (leaf first).
+    pub cert_path: PathBuf,
+    /// Path to a PEM-encoded client private key (PKCS#8, PKCS#1, or SEC1).
+    pub key_path: PathBuf,
+}
+
 /// How target certificates are verified when this engine originates TLS.
 ///
 /// This is deliberately separate from [`TlsPolicy`]: that one decides *whether* a CONNECT tunnel is
@@ -334,6 +347,10 @@ impl TlsPolicy {
 pub struct UpstreamTlsPolicy {
     #[serde(default)]
     pub verification: UpstreamTlsVerification,
+    /// Optional per-host client certificates presented during outbound TLS handshakes (mTLS,
+    /// roadmap §8). Evaluated in order; first matching host wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client_certs: Vec<ClientCertRule>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

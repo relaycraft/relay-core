@@ -88,6 +88,7 @@ fn insecure_client() -> HttpsClient {
             verification: relay_core_api::policy::UpstreamTlsVerification::Insecure {
                 reason: "self-signed test upstream".to_string(),
             },
+            ..Default::default()
         },
     )
     .expect("insecure client")

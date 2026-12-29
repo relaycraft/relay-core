@@ -3630,6 +3630,7 @@ mod tests {
                     verification: relay_core_api::policy::UpstreamTlsVerification::CustomCa {
                         path: "/nonexistent/relaycore-ca.pem".into(),
                     },
+                    ..Default::default()
                 },
                 ..Default::default()
             },
