@@ -18,6 +18,8 @@ pub fn router(ctx: Arc<HttpApiContext>) -> Router {
         .route("/api/v1/flows/export/har", get(export_har))
         .route("/api/v1/flows", get(search_flows))
         .route("/api/v1/flows/{id}/har", get(get_flow_har))
+        .route("/api/v1/flows/{id}/inspect", get(inspect_flow))
+        .route("/api/v1/flows/{id}/explain-rules", post(explain_flow_rules))
         .route("/api/v1/flows/{id}/trace", get(get_flow_trace))
         .route("/api/v1/flows/{id}/events", get(replay_flow_events))
         .route("/api/v1/flows/{id}", get(get_flow))
@@ -170,6 +172,73 @@ async fn get_flow(
         Some(flow) => Ok(Json(serde_json::to_value(&flow).unwrap_or_default())),
         None => Err(StatusCode::NOT_FOUND),
     }
+}
+
+/// GET /api/v1/flows/{id}/inspect — read-time semantic body inspection (GraphQL/JSON/XML/form/multipart/gRPC/binary).
+async fn inspect_flow(
+    State(ctx): State<Arc<HttpApiContext>>,
+    Path(id): Path<String>,
+) -> Result<Json<relay_core_api::inspector::FlowInspection>, StatusCode> {
+    let budget = relay_core_api::inspector::InspectBudget::default();
+    ctx.flows
+        .inspect_flow(&id, &budget)
+        .await
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ExplainRulesRequest {
+    /// Optional candidate rules to simulate instead of the currently loaded rules.
+    #[serde(default)]
+    rules: Option<Vec<serde_json::Value>>,
+}
+
+/// POST /api/v1/flows/{id}/explain-rules — dry-run rule simulation with before/after mutation diff.
+///
+/// Never modifies the stored flow or active rules. When `rules` is omitted, evaluates the daemon's
+/// currently loaded rule engine; when provided, parses and validates the candidate rules first.
+async fn explain_flow_rules(
+    State(ctx): State<Arc<HttpApiContext>>,
+    Path(id): Path<String>,
+    body: Option<Json<ExplainRulesRequest>>,
+) -> Result<Json<relay_core_runtime::rule_engine::engine::FlowMutationDiff>, (StatusCode, String)> {
+    let flow = ctx
+        .flows
+        .get_flow(&id)
+        .await
+        .ok_or((StatusCode::NOT_FOUND, format!("Flow {id} not found")))?;
+
+    let diff = if let Some(candidate_values) = body.and_then(|Json(req)| req.rules) {
+        let mut parsed = Vec::with_capacity(candidate_values.len());
+        for raw in &candidate_values {
+            let rule =
+                relay_core_api::rule::parse_rule(raw).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+            parsed.push(rule);
+        }
+        let report = relay_core_runtime::rule_engine::engine::loader::validate_rules(parsed.iter());
+        if !report.is_ok() {
+            let summary = report
+                .errors
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("rule validation failed: {summary}"),
+            ));
+        }
+        let policy = Some(Arc::new(ctx.policy.policy_snapshot()));
+        let engine =
+            relay_core_runtime::rule_engine::engine::RuleEngine::new(parsed, vec![], policy, None);
+        relay_core_runtime::rule_engine::engine::simulate_rules_on_flow(&engine, &flow).await
+    } else {
+        let engine = ctx.rules.get_rule_engine().await;
+        relay_core_runtime::rule_engine::engine::simulate_rules_on_flow(&engine, &flow).await
+    };
+
+    Ok(Json(diff))
 }
 
 #[derive(Debug, Deserialize)]

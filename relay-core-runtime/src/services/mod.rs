@@ -7,6 +7,7 @@ pub mod policy;
 pub mod proxy;
 pub mod rule;
 pub mod rule_trace;
+pub mod rule_tx;
 #[cfg(feature = "script")]
 pub mod script;
 pub mod status;
@@ -25,6 +26,9 @@ pub use proxy::{
     ProxyControlService, ProxyStartOutcome, ProxyStartRequest, ProxyStopOutcome, Requester,
 };
 pub use rule::RuleService;
+pub use rule_tx::{
+    DEFAULT_RULE_TX_TTL_SECS, MAX_RULE_TX_TTL_SECS, RuleTransactionInfo, RuleTransactionRollback,
+};
 #[cfg(feature = "script")]
 pub use script::ScriptService;
 pub use status::RuntimeStatusService;

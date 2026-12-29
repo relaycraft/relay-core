@@ -4,6 +4,7 @@ use crate::server::ProbeContext;
 use relay_core_api::policy::{ProxyPolicy, ProxyPolicyPatch};
 use relay_core_runtime::audit::AuditActor;
 use relay_core_runtime::rule::MockResponseRuleConfig;
+use relay_core_runtime::services::{DEFAULT_RULE_TX_TTL_SECS, MAX_RULE_TX_TTL_SECS};
 use rmcp::model::Tool;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -345,4 +346,227 @@ pub async fn patch_policy(ctx: &Arc<ProbeContext>, args: Value) -> Result<ToolOu
     ctx.policy
         .patch_policy_from(AuditActor::Probe, "probe.policy.patch".to_string(), patch);
     ok_ack("Policy patched.", json!({}))
+}
+
+pub fn apply_temporary_rules_schema() -> Tool {
+    tool(
+        ToolSpec::write(
+            "apply_temporary_rules",
+            "Apply a batch of temporary rules atomically inside a scoped transaction with automatic \
+             TTL rollback. Overwritten rule IDs are snapshotted so `rollback_rule_transaction` (or \
+             TTL expiry) restores the exact prior rule set. Use `commit_rule_transaction` to make \
+             the rules permanent. Read `api://rules` before authoring rules.",
+            json!({
+                "type": "object",
+                "required": ["rules"],
+                "properties": {
+                    "rules": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "Non-empty array of Rule objects to apply atomically.",
+                        "items": { "type": "object" }
+                    },
+                    "ttl_secs": {
+                        "type": "integer",
+                        "description": format!(
+                            "Auto-rollback timeout in seconds (default: {DEFAULT_RULE_TX_TTL_SECS}, max: {MAX_RULE_TX_TTL_SECS}; 0 disables auto-expiry until explicit rollback/commit)."
+                        )
+                    },
+                    "note": {
+                        "type": "string",
+                        "description": "Optional short note describing why these temporary rules were added."
+                    }
+                }
+            }),
+            false,
+            false,
+        )
+        .with_output(ack_output_schema(json!({
+            "transaction_id": { "type": "string" },
+            "rule_ids": { "type": "array", "items": { "type": "string" } },
+            "overwritten_rule_ids": { "type": "array", "items": { "type": "string" } },
+            "ttl_secs": { "type": ["integer", "null"] }
+        }))),
+    )
+}
+
+pub fn rollback_rule_transaction_schema() -> Tool {
+    tool(
+        ToolSpec::write(
+            "rollback_rule_transaction",
+            "Immediately roll back a temporary rule transaction created by `apply_temporary_rules`, \
+             removing newly added rules and restoring any overwritten rules.",
+            json!({
+                "type": "object",
+                "required": ["transaction_id"],
+                "properties": {
+                    "transaction_id": { "type": "string", "description": "Transaction ID returned by apply_temporary_rules" }
+                }
+            }),
+            true,
+            true,
+        )
+        .with_output(ack_output_schema(json!({
+            "transaction_id": { "type": "string" },
+            "removed_rule_ids": { "type": "array", "items": { "type": "string" } },
+            "restored_rule_ids": { "type": "array", "items": { "type": "string" } }
+        }))),
+    )
+}
+
+pub fn commit_rule_transaction_schema() -> Tool {
+    tool(
+        ToolSpec::write(
+            "commit_rule_transaction",
+            "Promote an active temporary rule transaction to permanent by cancelling its TTL auto-rollback.",
+            json!({
+                "type": "object",
+                "required": ["transaction_id"],
+                "properties": {
+                    "transaction_id": { "type": "string", "description": "Transaction ID returned by apply_temporary_rules" }
+                }
+            }),
+            false,
+            true,
+        )
+        .with_output(ack_output_schema(json!({
+            "transaction_id": { "type": "string" },
+            "rule_ids": { "type": "array", "items": { "type": "string" } }
+        }))),
+    )
+}
+
+pub fn list_rule_transactions_schema() -> Tool {
+    tool(
+        ToolSpec::read_only(
+            "list_rule_transactions",
+            "List currently active temporary rule transactions, including their rule IDs and expiry timestamps.",
+            json!({ "type": "object", "properties": {} }),
+        )
+        .with_output(json!({
+            "type": "object",
+            "properties": {
+                "count": { "type": "integer" },
+                "transactions": { "type": "array", "items": { "type": "object" } }
+            },
+            "required": ["count", "transactions"]
+        })),
+    )
+}
+
+pub async fn apply_temporary_rules(
+    ctx: &Arc<ProbeContext>,
+    args: Value,
+) -> Result<ToolOutcome, ToolError> {
+    let items = args
+        .get("rules")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ToolError::invalid_arg("Missing 'rules' array parameter"))?;
+    let mut parsed = Vec::with_capacity(items.len());
+    for raw in items {
+        let rule = relay_core_api::rule::parse_rule(raw).map_err(ToolError::invalid_arg)?;
+        parsed.push(rule);
+    }
+
+    let ttl_secs =
+        match args.get("ttl_secs") {
+            None | Some(Value::Null) => Some(DEFAULT_RULE_TX_TTL_SECS),
+            Some(v) => Some(v.as_u64().ok_or_else(|| {
+                ToolError::invalid_arg("'ttl_secs' must be a non-negative integer")
+            })?),
+        };
+    let note = args.get("note").and_then(Value::as_str).map(str::to_string);
+
+    let info = ctx
+        .rules
+        .begin_rule_transaction_from(AuditActor::Probe, parsed, ttl_secs, note)
+        .await
+        .map_err(ToolError::invalid_arg)?;
+
+    ok_ack(
+        format!(
+            "Applied {} temporary rule(s) in transaction '{}'.",
+            info.rule_ids.len(),
+            info.transaction_id
+        ),
+        json!({
+            "transaction_id": info.transaction_id,
+            "rule_ids": info.rule_ids,
+            "overwritten_rule_ids": info.overwritten_rule_ids,
+            "created_at_ms": info.created_at_ms,
+            "expires_at_ms": info.expires_at_ms,
+            "ttl_secs": info.ttl_secs,
+            "note": info.note,
+        }),
+    )
+}
+
+pub async fn rollback_rule_transaction(
+    ctx: &Arc<ProbeContext>,
+    args: Value,
+) -> Result<ToolOutcome, ToolError> {
+    let tx_id = require_str(&args, "transaction_id")?.to_string();
+    let summary = ctx
+        .rules
+        .rollback_rule_transaction_from(AuditActor::Probe, &tx_id)
+        .await
+        .map_err(|e| {
+            if e.contains("not found") {
+                ToolError::not_found(e)
+            } else {
+                ToolError::internal(e)
+            }
+        })?;
+
+    ok_ack(
+        format!(
+            "Rolled back rule transaction '{}' (removed {}, restored {}).",
+            summary.transaction_id,
+            summary.removed_rule_ids.len(),
+            summary.restored_rule_ids.len()
+        ),
+        json!({
+            "transaction_id": summary.transaction_id,
+            "removed_rule_ids": summary.removed_rule_ids,
+            "restored_rule_ids": summary.restored_rule_ids,
+        }),
+    )
+}
+
+pub async fn commit_rule_transaction(
+    ctx: &Arc<ProbeContext>,
+    args: Value,
+) -> Result<ToolOutcome, ToolError> {
+    let tx_id = require_str(&args, "transaction_id")?.to_string();
+    let info = ctx
+        .rules
+        .commit_rule_transaction_from(AuditActor::Probe, &tx_id)
+        .await
+        .map_err(|e| {
+            if e.contains("not found") {
+                ToolError::not_found(e)
+            } else {
+                ToolError::internal(e)
+            }
+        })?;
+
+    ok_ack(
+        format!(
+            "Committed rule transaction '{}' ({} rule(s) are now permanent).",
+            info.transaction_id,
+            info.rule_ids.len()
+        ),
+        json!({
+            "transaction_id": info.transaction_id,
+            "rule_ids": info.rule_ids,
+        }),
+    )
+}
+
+pub async fn list_rule_transactions(ctx: &Arc<ProbeContext>) -> Result<ToolOutcome, ToolError> {
+    let transactions = ctx.rules.list_rule_transactions();
+    ok_json(&json!({
+        "count": transactions.len(),
+        "transactions": transactions,
+    }))
 }

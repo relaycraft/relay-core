@@ -58,6 +58,80 @@ pub fn get_flow_schema() -> Tool {
     ))
 }
 
+pub fn inspect_flow_body_schema() -> Tool {
+    tool(
+        ToolSpec::read_only(
+            "inspect_flow_body",
+            "Inspect a captured HTTP flow's request and/or response body semantically at read time. \
+             Decodes GraphQL (query/mutation/subscription, operationName, variables, data/errors), \
+             JSON, XML, application/x-www-form-urlencoded, multipart/form-data (parts with name, \
+             filename, content_type, preview), gRPC framing/protobuf, text, or bounded hex/base64 \
+             binary. Never modifies the stored capture and enforces size/part budgets.",
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Flow UUID" },
+                    "side": {
+                        "type": "string",
+                        "enum": ["both", "request", "response"],
+                        "description": "Which body direction to include (default: both)"
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "description": "Optional max raw bytes to parse structurally before falling back to a bounded preview (1..=4194304, default 1048576)"
+                    }
+                }
+            }),
+        )
+        .with_output(json!({
+            "type": "object",
+            "properties": {
+                "flow_id": { "type": "string" },
+                "request": { "type": ["object", "null"] },
+                "response": { "type": ["object", "null"] }
+            },
+            "required": ["flow_id"]
+        })),
+    )
+}
+
+pub fn diff_flow_rules_schema() -> Tool {
+    tool(
+        ToolSpec::read_only(
+            "diff_flow_rules",
+            "Dry-run rules against a captured flow and return a structured before/after mutation \
+             diff (method/URL/status/headers/body/tags, matched rules, per-stage evaluations, and \
+             termination reason). Never modifies the stored flow or active rules. Omit `rules` to \
+             simulate the currently active daemon rules, or pass candidate `rules` to preview an \
+             edit before applying it.",
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string", "description": "Flow UUID to simulate against" },
+                    "rules": {
+                        "type": "array",
+                        "description": "Optional candidate Rule objects to simulate instead of currently active rules.",
+                        "items": { "type": "object" }
+                    }
+                }
+            }),
+        )
+        .with_output(json!({
+            "type": "object",
+            "properties": {
+                "flow_id": { "type": "string" },
+                "dry_run": { "type": "boolean" },
+                "has_changes": { "type": "boolean" },
+                "matched_rules": { "type": "array", "items": { "type": "string" } },
+                "terminated": { "type": "boolean" }
+            },
+            "required": ["flow_id", "dry_run", "has_changes", "terminated"]
+        })),
+    )
+}
+
 pub fn get_flow_rule_trace_schema() -> Tool {
     tool(ToolSpec::read_only(
         "get_flow_rule_trace",
@@ -164,6 +238,86 @@ pub async fn get_flow(ctx: &Arc<ProbeContext>, args: Value) -> Result<ToolOutcom
         Some(flow) => ok_json(&flow),
         None => Err(format!("Flow not found: {id}").into()),
     }
+}
+
+pub async fn inspect_flow_body(
+    ctx: &Arc<ProbeContext>,
+    args: Value,
+) -> Result<ToolOutcome, ToolError> {
+    let id = require_str(&args, "id")?;
+    let side = args.get("side").and_then(Value::as_str).unwrap_or("both");
+    if !matches!(side, "both" | "request" | "response") {
+        return Err(ToolError::invalid_arg(format!(
+            "side must be 'both', 'request', or 'response', got '{side}'"
+        )));
+    }
+    let mut budget = relay_core_api::inspector::InspectBudget::default();
+    if let Some(max_bytes) = args.get("max_bytes").and_then(Value::as_u64) {
+        if !(1..=4_194_304).contains(&max_bytes) {
+            return Err(ToolError::invalid_arg(
+                "max_bytes must be between 1 and 4194304",
+            ));
+        }
+        budget.max_bytes = max_bytes as usize;
+    }
+
+    let mut inspected = ctx
+        .flows
+        .inspect_flow(&id, &budget)
+        .await
+        .ok_or_else(|| ToolError::not_found(format!("Flow not found: {id}")))?;
+
+    match side {
+        "request" => inspected.response = None,
+        "response" => inspected.request = None,
+        _ => {}
+    }
+
+    ok_json(&inspected)
+}
+
+pub async fn diff_flow_rules(
+    ctx: &Arc<ProbeContext>,
+    args: Value,
+) -> Result<ToolOutcome, ToolError> {
+    let id = require_str(&args, "id")?;
+    let flow = ctx
+        .flows
+        .get_flow(&id)
+        .await
+        .ok_or_else(|| ToolError::not_found(format!("Flow not found: {id}")))?;
+
+    let diff = if let Some(rules_val) = args.get("rules") {
+        let items = rules_val
+            .as_array()
+            .ok_or_else(|| ToolError::invalid_arg("'rules' must be an array of Rule objects"))?;
+        let mut parsed = Vec::with_capacity(items.len());
+        for raw in items {
+            let rule = relay_core_api::rule::parse_rule(raw).map_err(ToolError::invalid_arg)?;
+            parsed.push(rule);
+        }
+        let report = relay_core_runtime::rule_engine::engine::loader::validate_rules(parsed.iter());
+        if !report.is_ok() {
+            let summary = report
+                .errors
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(ToolError::invalid_arg(format!(
+                "rule validation failed: {summary}"
+            )));
+        }
+        let policy = Some(Arc::new(ctx.policy.policy_snapshot()));
+        let engine =
+            relay_core_runtime::rule_engine::engine::RuleEngine::new(parsed, vec![], policy, None);
+        relay_core_runtime::rule_engine::engine::simulate_rules_on_flow(&engine, &flow).await
+    } else {
+        let engine = ctx.rules.get_rule_engine().await;
+        relay_core_runtime::rule_engine::engine::simulate_rules_on_flow(&engine, &flow).await
+    };
+
+    ok_json(&diff)
 }
 
 pub async fn get_metrics(ctx: &Arc<ProbeContext>) -> Result<ToolOutcome, ToolError> {

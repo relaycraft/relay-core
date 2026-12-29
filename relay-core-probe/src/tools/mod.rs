@@ -17,10 +17,13 @@ pub use intercept::{get_pending_intercepts, resume_flow, set_intercept};
 pub use lifecycle::{lifecycle_tool_schemas, proxy_control_hint};
 pub use listeners::{list_listeners, start_listener, stop_listener};
 pub use query::{
-    clear_flows, export_har, get_flow, get_flow_rule_trace, get_metrics, replay_flow, search_flows,
+    clear_flows, diff_flow_rules, export_har, get_flow, get_flow_rule_trace, get_metrics,
+    inspect_flow_body, replay_flow, search_flows,
 };
 pub use rules::{
-    delete_rule, get_policy, list_rules, mock_url, patch_policy, set_rule, update_policy,
+    apply_temporary_rules, commit_rule_transaction, delete_rule, get_policy,
+    list_rule_transactions, list_rules, mock_url, patch_policy, rollback_rule_transaction,
+    set_rule, update_policy,
 };
 pub use script::{get_script, set_script};
 
@@ -106,6 +109,8 @@ pub fn tool_list() -> Vec<Tool> {
     let rest = vec![
         query::search_flows_schema(),
         query::get_flow_schema(),
+        query::inspect_flow_body_schema(),
+        query::diff_flow_rules_schema(),
         query::get_flow_rule_trace_schema(),
         query::get_metrics_schema(),
         query::replay_flow_schema(),
@@ -117,6 +122,10 @@ pub fn tool_list() -> Vec<Tool> {
         rules::list_rules_schema(),
         rules::delete_rule_schema(),
         rules::mock_url_schema(),
+        rules::apply_temporary_rules_schema(),
+        rules::rollback_rule_transaction_schema(),
+        rules::commit_rule_transaction_schema(),
+        rules::list_rule_transactions_schema(),
         rules::get_policy_schema(),
         rules::update_policy_schema(),
         rules::patch_policy_schema(),
@@ -265,6 +274,8 @@ pub async fn dispatch(
     match name {
         "search_flows" => query::search_flows(ctx, args).await,
         "get_flow" => query::get_flow(ctx, args).await,
+        "inspect_flow_body" => query::inspect_flow_body(ctx, args).await,
+        "diff_flow_rules" => query::diff_flow_rules(ctx, args).await,
         "get_flow_rule_trace" => query::get_flow_rule_trace(ctx, args).await,
         "get_metrics" => query::get_metrics(ctx).await,
         "replay_flow" => query::replay_flow(ctx, args).await,
@@ -276,6 +287,10 @@ pub async fn dispatch(
         "list_rules" => rules::list_rules(ctx).await,
         "delete_rule" => rules::delete_rule(ctx, args).await,
         "mock_url" => rules::mock_url(ctx, args).await,
+        "apply_temporary_rules" => rules::apply_temporary_rules(ctx, args).await,
+        "rollback_rule_transaction" => rules::rollback_rule_transaction(ctx, args).await,
+        "commit_rule_transaction" => rules::commit_rule_transaction(ctx, args).await,
+        "list_rule_transactions" => rules::list_rule_transactions(ctx).await,
         "get_policy" => rules::get_policy(ctx).await,
         "update_policy" => rules::update_policy(ctx, args).await,
         "patch_policy" => rules::patch_policy(ctx, args).await,

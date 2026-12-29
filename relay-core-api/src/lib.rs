@@ -10,6 +10,7 @@ pub mod flow;
 pub mod flow_query;
 pub mod grpc;
 pub mod har;
+pub mod inspector;
 pub mod modification;
 pub mod policy;
 pub mod rule;

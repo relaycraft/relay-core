@@ -47,8 +47,9 @@ fn all_tool_schemas_registered() {
     let schemas = tools::tool_list();
     let names: Vec<&str> = schemas.iter().map(|t| t.name.as_ref()).collect();
 
-    // 19 traffic/policy tools + 3 lifecycle tools + 3 listener management tools.
-    assert_eq!(schemas.len(), 25, "registered tools: {names:?}");
+    // 19 traffic/policy tools + 3 lifecycle tools + 3 listener management tools +
+    // 2 Phase C semantic inspect/diff tools + 4 temporary rule transaction tools.
+    assert_eq!(schemas.len(), 31, "registered tools: {names:?}");
 
     for expected in [
         "proxy_status",
@@ -56,6 +57,8 @@ fn all_tool_schemas_registered() {
         "proxy_stop",
         "search_flows",
         "get_flow",
+        "inspect_flow_body",
+        "diff_flow_rules",
         "get_flow_rule_trace",
         "get_metrics",
         "replay_flow",
@@ -67,6 +70,10 @@ fn all_tool_schemas_registered() {
         "list_rules",
         "delete_rule",
         "mock_url",
+        "apply_temporary_rules",
+        "rollback_rule_transaction",
+        "commit_rule_transaction",
+        "list_rule_transactions",
         "get_policy",
         "update_policy",
         "patch_policy",
@@ -826,12 +833,15 @@ fn observation_tools_are_marked_read_only() {
         "proxy_status",
         "search_flows",
         "get_flow",
+        "inspect_flow_body",
+        "diff_flow_rules",
         "get_flow_rule_trace",
         "get_metrics",
         "export_har",
         "get_pending_intercepts",
         "get_policy",
         "list_rules",
+        "list_rule_transactions",
         "get_script",
         "list_listeners",
     ] {
@@ -988,4 +998,183 @@ async fn start_list_and_stop_reverse_listener_over_mcp() {
     assert!(matches!(missing, ToolError::NotFound(_)));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── Phase C: semantic inspector, dry-run diff, and temporary rule transactions ──
+
+#[tokio::test]
+async fn inspect_flow_body_and_diff_flow_rules_over_mcp() {
+    use relay_core_api::flow::Flow;
+
+    let state = Arc::new(CoreState::new(None).await);
+    let flow_id = uuid::Uuid::new_v4();
+    let flow: Flow = serde_json::from_value(json!({
+        "id": flow_id.to_string(),
+        "start_time": "2026-12-29T10:00:00Z",
+        "end_time": "2026-12-29T10:00:01Z",
+        "network": {
+            "client_ip": "127.0.0.1",
+            "client_port": 50001,
+            "server_ip": "127.0.0.1",
+            "server_port": 443,
+            "server_host": "api.example.com",
+            "protocol": "TCP",
+            "tls": true,
+            "sni": "api.example.com",
+            "tls_version": null,
+            "alpn": null
+        },
+        "layer": {
+            "type": "Http",
+            "data": {
+                "request": {
+                    "method": "POST",
+                    "url": "https://api.example.com/graphql",
+                    "version": "HTTP/1.1",
+                    "headers": [["Content-Type", "application/json"]],
+                    "cookies": [],
+                    "query": [],
+                    "body": {
+                        "encoding": "utf-8",
+                        "content": "{\"operationName\":\"GetItem\",\"query\":\"query GetItem { item { id } }\",\"variables\":{\"id\":7}}",
+                        "size": 86
+                    }
+                },
+                "response": {
+                    "status": 200,
+                    "status_text": "OK",
+                    "version": "HTTP/1.1",
+                    "headers": [["Content-Type", "application/json"]],
+                    "cookies": [],
+                    "body": {
+                        "encoding": "utf-8",
+                        "content": "{\"data\":{\"item\":{\"id\":7}}}",
+                        "size": 26
+                    },
+                    "timing": {
+                        "time_to_first_byte": null,
+                        "time_to_last_byte": null,
+                        "connect_time_ms": null,
+                        "ssl_time_ms": null
+                    }
+                },
+                "error": null
+            }
+        },
+        "tags": [],
+        "meta": {}
+    }))
+    .expect("sample flow");
+    state.upsert_flow(Box::new(flow));
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    let ctx = Arc::new(ProbeContext::new(state));
+
+    let inspected = tools::inspect_flow_body(&ctx, json!({ "id": flow_id.to_string() }))
+        .await
+        .expect("inspect_flow_body");
+    assert_eq!(
+        inspected.structured["request"]["content"]["kind"],
+        "graphql_request"
+    );
+    assert_eq!(
+        inspected.structured["request"]["content"]["operation_name"],
+        "GetItem"
+    );
+    assert_eq!(
+        inspected.structured["response"]["content"]["kind"],
+        "graphql_response"
+    );
+    assert_eq!(
+        inspected.structured["response"]["content"]["has_data"],
+        true
+    );
+
+    let candidate_rule = json!({
+        "id": "dry-run-header",
+        "name": "Add header",
+        "active": true,
+        "stage": "RequestHeaders",
+        "priority": 100,
+        "termination": "Continue",
+        "filter": { "type": "Host", "config": { "mode": "Exact", "value": "api.example.com" } },
+        "actions": [{ "type": "AddRequestHeader", "config": { "name": "X-Preview", "value": "1" } }],
+        "constraints": null
+    });
+    let diff = tools::diff_flow_rules(
+        &ctx,
+        json!({ "id": flow_id.to_string(), "rules": [candidate_rule] }),
+    )
+    .await
+    .expect("diff_flow_rules");
+    assert_eq!(diff.structured["dry_run"], true);
+    assert_eq!(diff.structured["has_changes"], true);
+    assert_eq!(diff.structured["matched_rules"], json!(["dry-run-header"]));
+    assert_eq!(
+        diff.structured["request"]["headers_added"],
+        json!([["X-Preview", "1"]])
+    );
+    // Dry-run must not mutate active rules.
+    assert_eq!(
+        tools::list_rules(&ctx).await.unwrap().structured["count"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn temporary_rule_transaction_lifecycle_over_mcp() {
+    let ctx = new_ctx().await;
+
+    let temp_rule = json!({
+        "id": "mcp-temp-rule",
+        "name": "temp rule",
+        "active": true,
+        "stage": "RequestHeaders",
+        "priority": 100,
+        "termination": "Continue",
+        "filter": { "type": "All" },
+        "actions": [{ "type": "AddRequestHeader", "config": { "name": "X-Temp", "value": "yes" } }],
+        "constraints": null
+    });
+
+    let applied = tools::apply_temporary_rules(
+        &ctx,
+        json!({ "rules": [temp_rule], "ttl_secs": 120, "note": "agent experiment" }),
+    )
+    .await
+    .expect("apply_temporary_rules");
+    assert_eq!(applied.structured["ok"], true);
+    let tx_id = applied.structured["transaction_id"]
+        .as_str()
+        .expect("transaction_id")
+        .to_string();
+
+    let listed = tools::list_rule_transactions(&ctx)
+        .await
+        .expect("list_rule_transactions");
+    assert_eq!(listed.structured["count"], 1);
+    assert_eq!(
+        tools::list_rules(&ctx).await.unwrap().structured["count"],
+        1
+    );
+
+    let rolled = tools::rollback_rule_transaction(&ctx, json!({ "transaction_id": tx_id }))
+        .await
+        .expect("rollback_rule_transaction");
+    assert_eq!(rolled.structured["ok"], true);
+    assert_eq!(
+        rolled.structured["removed_rule_ids"],
+        json!(["mcp-temp-rule"])
+    );
+    assert_eq!(
+        tools::list_rules(&ctx).await.unwrap().structured["count"],
+        0
+    );
+    assert_eq!(
+        tools::list_rule_transactions(&ctx)
+            .await
+            .unwrap()
+            .structured["count"],
+        0
+    );
 }

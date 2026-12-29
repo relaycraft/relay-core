@@ -1,6 +1,7 @@
 use crate::CoreState;
 use async_trait::async_trait;
 use relay_core_api::flow::Flow;
+use relay_core_api::inspector::{FlowInspection, InspectBudget, inspect_flow};
 use relay_core_api::modification::{FlowQuery, FlowSummary};
 
 #[async_trait]
@@ -12,6 +13,13 @@ pub trait FlowReadService: Send + Sync {
     /// [`get_flow`](Self::get_flow), which returns the capture unchanged.
     async fn get_flow_detail(&self, id: &str) -> Option<Flow> {
         self.get_flow(id).await
+    }
+    /// Read-time semantic content inspection (GraphQL, JSON, XML, form, multipart, gRPC,
+    /// text/hex binary) with explicit budget protection. Nothing is persisted back to the capture.
+    async fn inspect_flow(&self, id: &str, budget: &InspectBudget) -> Option<FlowInspection> {
+        self.get_flow_detail(id)
+            .await
+            .map(|flow| inspect_flow(&flow, budget))
     }
     async fn search_flows(&self, query: FlowQuery) -> Vec<FlowSummary>;
     /// Delete captured flows and summaries. Returns `(flows, summaries)` removed.

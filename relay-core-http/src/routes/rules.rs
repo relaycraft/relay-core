@@ -16,6 +16,16 @@ pub fn router(ctx: Arc<HttpApiContext>) -> Router {
     Router::new()
         .route("/api/v1/rules", get(list_rules))
         .route("/api/v1/rules", put(set_rule))
+        .route("/api/v1/rules/transactions", get(list_rule_transactions))
+        .route("/api/v1/rules/transactions", post(begin_rule_transaction))
+        .route(
+            "/api/v1/rules/transactions/{id}/commit",
+            post(commit_rule_transaction),
+        )
+        .route(
+            "/api/v1/rules/transactions/{id}",
+            delete(rollback_rule_transaction),
+        )
         .route("/api/v1/rules/{id}", delete(delete_rule))
         .route("/api/v1/mock", post(mock_url))
         .with_state(ctx)
@@ -116,4 +126,85 @@ async fn mock_url(
         "url_pattern": req.url_pattern,
         "status": req.status
     })))
+}
+
+#[derive(Debug, Deserialize)]
+struct BeginRuleTransactionRequest {
+    rules: Vec<Value>,
+    #[serde(default)]
+    ttl_secs: Option<u64>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// GET /api/v1/rules/transactions — list active temporary rule transactions.
+async fn list_rule_transactions(State(ctx): State<Arc<HttpApiContext>>) -> Json<Value> {
+    let transactions = ctx.rules.list_rule_transactions();
+    Json(serde_json::json!({
+        "count": transactions.len(),
+        "transactions": transactions,
+    }))
+}
+
+/// POST /api/v1/rules/transactions — apply temporary rules atomically with optional TTL auto-rollback.
+async fn begin_rule_transaction(
+    State(ctx): State<Arc<HttpApiContext>>,
+    Json(req): Json<BeginRuleTransactionRequest>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, String)> {
+    let mut parsed = Vec::with_capacity(req.rules.len());
+    for raw in &req.rules {
+        let rule =
+            relay_core_api::rule::parse_rule(raw).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        parsed.push(rule);
+    }
+
+    let info = ctx
+        .rules
+        .begin_rule_transaction_from(AuditActor::Http, parsed, req.ttl_secs, req.note)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(&info).unwrap_or_default()),
+    ))
+}
+
+/// DELETE /api/v1/rules/transactions/{id} — roll back a temporary rule transaction immediately.
+async fn rollback_rule_transaction(
+    State(ctx): State<Arc<HttpApiContext>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let summary = ctx
+        .rules
+        .rollback_rule_transaction_from(AuditActor::Http, &id)
+        .await
+        .map_err(|e| {
+            let status = if e.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, e)
+        })?;
+    Ok(Json(serde_json::to_value(&summary).unwrap_or_default()))
+}
+
+/// POST /api/v1/rules/transactions/{id}/commit — promote temporary rules to permanent.
+async fn commit_rule_transaction(
+    State(ctx): State<Arc<HttpApiContext>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let info = ctx
+        .rules
+        .commit_rule_transaction_from(AuditActor::Http, &id)
+        .await
+        .map_err(|e| {
+            let status = if e.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, e)
+        })?;
+    Ok(Json(serde_json::to_value(&info).unwrap_or_default()))
 }
