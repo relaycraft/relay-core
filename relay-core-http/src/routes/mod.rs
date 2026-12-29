@@ -4,6 +4,7 @@ pub mod flows;
 pub mod intercepts;
 pub mod listeners;
 pub mod metrics;
+pub mod openapi;
 pub mod policy;
 pub mod proxy;
 pub mod rules;

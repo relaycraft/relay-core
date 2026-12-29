@@ -211,6 +211,7 @@ impl HttpApiServer {
 fn build_router(ctx: Arc<HttpApiContext>, config: Arc<HttpApiConfig>) -> Router {
     let router = Router::new()
         .merge(routes::version::router())
+        .merge(routes::openapi::router())
         .merge(routes::metrics::router(ctx.clone()))
         .merge(routes::flows::router(ctx.clone()))
         .merge(routes::rules::router(ctx.clone()))

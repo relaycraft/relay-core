@@ -275,3 +275,42 @@ async fn rule_transactions_http_lifecycle_begin_list_rollback_and_commit() {
         .unwrap();
     assert_eq!(listed_after["count"], 0);
 }
+
+#[tokio::test]
+async fn openapi_endpoint_serves_valid_openapi_3_1_document() {
+    let state = Arc::new(CoreState::new(None).await);
+    let base = start_api(state).await;
+    let client = reqwest::Client::new();
+
+    let resp = client
+        .get(format!("{base}/api/v1/openapi.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let doc: Value = resp.json().await.unwrap();
+    assert_eq!(doc["openapi"], "3.1.0");
+    assert_eq!(doc["info"]["title"], "RelayCore HTTP API");
+    assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
+
+    let paths = doc["paths"].as_object().expect("paths object");
+    for required in [
+        "/api/v1/openapi.json",
+        "/api/v1/flows/{id}/inspect",
+        "/api/v1/flows/{id}/explain-rules",
+        "/api/v1/flows/{id}/server-replay",
+        "/api/v1/rules/transactions",
+        "/api/v1/listeners",
+        "/api/v1/policy",
+        "/api/v1/events",
+    ] {
+        assert!(
+            paths.contains_key(required),
+            "OpenAPI spec missing required path {required}"
+        );
+    }
+    assert!(
+        doc["components"]["schemas"]["ClientCertRule"].is_object(),
+        "OpenAPI spec should document mTLS ClientCertRule schema"
+    );
+}
