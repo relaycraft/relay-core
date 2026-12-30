@@ -1389,6 +1389,9 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
 
 ### 24.10 验证体系基线
 
+- **v0.19.0 release baseline — 明文 HTTP/1.1（2026-12-31，3 warmup + 5 rounds × 30s，25 connections，1KB）**：
+  **35,807.4 req/s / P99 1.16ms / cold start 52.6ms / idle RSS 6.4MB / 100% success**，全部 DoD PASS。
+  基线文件：`benchmarks/results/baseline_v0.19.0.{json,md}`。
 - **v0.18.0 release baseline — 明文 HTTP/1.1（2026-12-30，3 warmup + 5 rounds × 30s，25 connections，1KB）**：
   **38,082.8 req/s / P99 0.88ms / cold start 54.4ms / idle RSS 6.0MB / 100% success**，全部 DoD PASS。
   基线文件：`benchmarks/results/baseline_v0.18.0.{json,md}`。
@@ -1549,7 +1552,7 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
 | 透明捕获 | Linux `REDIRECT` + `SO_ORIGINAL_DST` 手工跑通（101） | TPROXY / PF / WinDivert 内核级用例；三平台无端到端 |
 | 规则 trace & 临时规则事务 | store/HTTP/MCP/CLI/WebUI + 未匹配/干跑 diff/TTL 自动回滚用例 | `RuleTraceStore` 不持久化；daemon 重启即清空 |
 | Script/deno | macOS 与标准 Linux CI 测试通过 | 特定内核环境（101 / Ubuntu 26.04）上 V8 isolate 初始化 SIGSEGV 待进一步定位 |
-| 性能 | `v0.18.0` 明文 release（38,082.8 req/s / P99 0.88ms）+ TLS 1.3 MITM release（45,598.6 req/s / P99 0.75ms，见 §24.10） | 旧 `release_v0.15.0` 报告与实测差 6 倍，已不可引用 |
+| 性能 | `v0.19.0` 明文 release（35,807.4 req/s / P99 1.16ms）+ TLS 1.3 MITM release（45,598.6 req/s / P99 0.75ms，见 §24.10） | 旧 `release_v0.15.0` 报告与实测差 6 倍，已不可引用 |
 
 **明确延后项及理由**：TUN/SOCKS/DNS/WireGuard 属 Phase D，当前投入产出不匹配；
 HTTP/3 MITM 明确不承诺；`cargo-fuzz` 按决策 0011 不承诺；OpenTelemetry 全链路与分布式压测待后续单独排优先级（Lazy Body SQLite 外置存储已于 Wave 1 `SCHEMA_VERSION = 3` 交付）。

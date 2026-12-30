@@ -23,9 +23,9 @@
 
 > **§4 关系字段进展**：`NetworkInfo.server_host`、`connection_id`、`parent_flow_id`、`protocol_stack` 均已交付并有线路契约（2026-10-11）；`stream_id` 已判定不交付（hyper 不暴露，无主流应用层代理实现）。
 
-- **Status**: Refreshed at `v0.18.0`（2026-12-30）
-- **Date**: 2026-12-30
-- **Version**: `v0.18.0` + Wave 1–3（基线 `baseline_v0.18.0.{json,md}` + `baseline_tls_v0.18.0.{json,md}`；实测 1,100 Rust + 126 WebUI 用例全绿）
+- **Status**: Refreshed at `v0.19.0`（2026-12-31）
+- **Date**: 2026-12-31
+- **Version**: `v0.19.0`（基线 `baseline_v0.19.0.{json,md}` + `baseline_tls_v0.18.0.{json,md}`；实测 1,100 Rust + 126 WebUI 用例全绿）
 - **方法**: 6 个独立只读审计 + 1 次实测；每条结论均以 `file:line` 或可复现命令为依据
 - **与路线图的关系**: [`l7-first-engine-evolution-roadmap.md`](./l7-first-engine-evolution-roadmap.md) 仍是**规划与验收的唯一权威**。
   本文只回答「**现状是什么**」，并为下一步排序提供证据。凡两者冲突，以代码与实测为准，并应修正路线图。
