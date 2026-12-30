@@ -108,6 +108,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, png_bytes(), "image/png")
         elif path == "/binary":
             self._send(200, bytes(range(256)) * 8, "application/octet-stream")
+        elif path == "/msgpack":
+            # MessagePack: {"ok": true, "v": 42}
+            self._send(200, bytes([0x82, 0xa2, 0x6f, 0x6b, 0xc3, 0xa1, 0x76, 42]), "application/msgpack")
         elif path == "/gz":
             body = gzip.compress(("压缩内容：" + BIG[:200]).encode())
             self._send(200, body, "text/plain; charset=utf-8", {"Content-Encoding": "gzip"})
@@ -138,8 +141,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps({"path": path}, ensure_ascii=False).encode())
 
     def do_POST(self):
+        path = self.path.split("?")[0]
         length = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(length)
+        if path == "/graphql":
+            self._send(
+                200,
+                json.dumps(
+                    {"data": {"user": {"id": "42", "name": "Ada"}}, "errors": [{"message": "deprecation warning"}]},
+                    ensure_ascii=False,
+                ).encode(),
+            )
+            return
         self._send(201, json.dumps({"created": True, "你好": "世界"}, ensure_ascii=False).encode())
 
     def do_PUT(self): self.do_POST()
@@ -241,10 +254,14 @@ fetch "$U/events"
 fetch "$U/gz"
 fetch "$U/png"
 fetch "$U/binary"
+fetch "$U/msgpack"
 fetch "$U/notfound"
 fetch "$U/boom"
 fetch "$U/redirect"
 fetch "$U/slow"
+curl -s -o /dev/null -x "$PROXY" -X POST -H 'Content-Type: application/json' \
+  --data '{"operationName":"GetUser","query":"query GetUser($id: ID!) { user(id: $id) { id name } }","variables":{"id":"42"}}' \
+  "$U/graphql" || true
 curl -s -o /dev/null -x "$PROXY" -X POST -H 'Content-Type: application/json' \
   --data '{"name":"测试","value":42}' "$U/create" || true
 curl -s -o /dev/null -x "$PROXY" -X PUT --data '更新' "$U/update" || true
@@ -257,6 +274,14 @@ curl -s -o /dev/null -x "$PROXY" --http2-prior-knowledge --max-time 12 \
   --data-binary $'\x00\x00\x00\x00\x03req' "http://127.0.0.1:$GRPC_PORT/pkg.Service/Method" || true
 # Real TLS traffic, so the detail view has a certificate-backed flow too.
 fetch "https://example.com/"
+
+# Install one temporary rule transaction so RulesView (Temporary Rules panel) and TraceView
+# (Simulate active rules dry-run diff) both have live state to render in the screenshots.
+curl -sf -o /dev/null -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"ttl_secs":600,"note":"ui-fixture temp rule","rules":[{"id":"fixture-temp-hdr","name":"Add Fixture Header","active":true,"stage":"ResponseHeaders","priority":50,"termination":"Continue","filter":{"type":"All"},"actions":[{"type":"AddResponseHeader","config":{"name":"X-Fixture-Rule","value":"active"}}],"constraints":null}]}' \
+  "http://127.0.0.1:$API_PORT/api/v1/rules/transactions" || true
 
 sleep 1
 COUNT=$(curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$API_PORT/api/v1/flows?limit=100" \

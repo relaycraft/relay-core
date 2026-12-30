@@ -871,6 +871,95 @@ await shot('16-json-body-dark');
 await checkEventStreamIsReadable();
 await shot('17-event-stream-dark');
 
+// Phase C / v0.18.0 panels: GraphQL & MessagePack semantic views, dry-run rule diff, temporary
+// rule transactions, and Managed Listeners + OpenAPI link in both dark and light themes.
+await checkPhaseCPanels();
+
+async function checkPhaseCPanels() {
+  // 1. GraphQL semantic body panel
+  await clickByTitle('Flows');
+  await clickFlowMatching('/graphql');
+  await openPayloadTab();
+  await sleep(500);
+  const gqlPane = await readDetailPaneText();
+  if (!gqlPane || !gqlPane.includes('GraphQL query GetUser') || !gqlPane.includes('GraphQL response')) {
+    fault(`GraphQL semantic panel did not render expected badges: "${(gqlPane ?? '').slice(0, 140)}"`);
+  } else {
+    console.log('\n[phase-c] GraphQL semantic panel ok');
+  }
+  await shot('18-graphql-semantic-dark');
+
+  // 2. MessagePack semantic body panel
+  await clickFlowMatching('/msgpack');
+  await openPayloadTab();
+  await sleep(500);
+  const mpPane = await readDetailPaneText();
+  if (!mpPane || !mpPane.includes('MessagePack')) {
+    fault(`MessagePack semantic panel did not render: "${(mpPane ?? '').slice(0, 140)}"`);
+  } else {
+    console.log('[phase-c] MessagePack semantic panel ok');
+  }
+  await shot('19-msgpack-semantic-dark');
+
+  // 3. Dry-run rule diff in Trace tab
+  await openTraceTab();
+  const simClicked = await evaluate(`
+    (() => {
+      const b = [...document.querySelectorAll('button')].find((n) => n.textContent.includes('Simulate active rules'));
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`);
+  if (!simClicked) {
+    fault('Trace tab is missing the "Simulate active rules" button');
+  } else {
+    await sleep(600);
+    const tracePane = await readDetailPaneText();
+    if (!tracePane || !tracePane.includes('X-Fixture-Rule')) {
+      fault(`Dry-run rule diff did not show X-Fixture-Rule mutation: "${(tracePane ?? '').slice(0, 160)}"`);
+    } else {
+      console.log('[phase-c] Dry-run rule diff ok');
+    }
+  }
+  await shot('20-trace-diff-dark');
+
+  // 4. Rules view (Temporary Rules panel) + Settings view (Managed Listeners & OpenAPI) in light theme
+  await setTheme('light');
+  await clickByTitle('Rules');
+  await sleep(500);
+  const rulesText = await evaluate(`document.body.innerText`);
+  if (!rulesText.includes('Temporary Rules') || !rulesText.includes('ui-fixture temp rule')) {
+    fault('Rules view did not render the active Temporary Rules transaction');
+  } else {
+    console.log('[phase-c] Rules Temporary Rules panel (light) ok');
+  }
+  await scanDarkElements('light');
+  await shot('21-rules-light');
+
+  await clickByTitle('Settings');
+  await sleep(500);
+  const settingsText = await evaluate(`document.body.innerText`);
+  if (!settingsText.toLowerCase().includes('managed listeners') || !settingsText.includes('/api/v1/openapi.json')) {
+    fault('Settings view is missing Managed Listeners or OpenAPI link');
+  } else {
+    console.log('[phase-c] Settings Managed Listeners & OpenAPI (light) ok');
+  }
+  await scanDarkElements('light');
+  await shot('22-settings-light');
+}
+
+async function openTraceTab() {
+  const ok = await evaluate(`
+    (() => {
+      const b = [...document.querySelectorAll('button')].find((n) => n.textContent.trim().toLowerCase() === 'trace');
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`);
+  if (!ok) throw new Error('no Trace tab in the detail pane');
+  await sleep(400);
+}
+
 
 /**
  * A proxied `text/event-stream` must be readable as events, not merely as a body.
