@@ -1,11 +1,21 @@
 use crate::RelayCoreState;
 use crate::transport::{FlowDetail, FlowIndex};
+use relay_core_api::analysis::{TrafficAnalysis, analyze_flow_summaries};
 use relay_core_api::event::FlowEvent;
-use relay_core_api::flow::{BodyData, Direction, FlowUpdate};
-use relay_core_api::modification::FlowModification;
+use relay_core_api::flow::{BodyData, Direction, FlowUpdate, Layer};
+use relay_core_api::har::{entries_to_har_log, flow_to_har_entry};
+use relay_core_api::inspector::{FlowInspection, InspectBudget};
+use relay_core_api::modification::{FlowModification, FlowQuery, FlowSummary};
+use relay_core_lib::rule::Rule;
 use relay_core_runtime::audit::AuditActor;
-use serde::Deserialize;
+use relay_core_runtime::rule_engine::engine::{
+    FlowMutationDiff, RuleEngine, simulate_rules_on_flow,
+};
+use relay_core_runtime::services::HarImportSummary;
+use relay_core_runtime::services::rule_trace::RuleTraceSnapshot;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tokio::sync::mpsc;
 
@@ -251,6 +261,338 @@ pub async fn resume_flow_impl(
         .intercepts
         .resolve_intercept_with_modifications_from(AuditActor::Tauri, id, &action, mods)
         .await
+}
+
+#[tauri::command]
+pub async fn search_flows(
+    state: State<'_, RelayCoreState>,
+    query: Option<FlowQuery>,
+) -> Result<Vec<FlowSummary>, String> {
+    Ok(search_flows_impl(&state, query).await)
+}
+
+pub async fn search_flows_impl(
+    state: &RelayCoreState,
+    query: Option<FlowQuery>,
+) -> Vec<FlowSummary> {
+    state
+        .ctx
+        .flows
+        .search_flows(query.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+pub async fn inspect_flow(
+    state: State<'_, RelayCoreState>,
+    id: String,
+) -> Result<FlowInspection, String> {
+    inspect_flow_impl(&state, id).await
+}
+
+pub async fn inspect_flow_impl(
+    state: &RelayCoreState,
+    id: String,
+) -> Result<FlowInspection, String> {
+    state
+        .ctx
+        .flows
+        .inspect_flow(&id, &InspectBudget::default())
+        .await
+        .ok_or_else(|| format!("Flow not found: {id}"))
+}
+
+#[tauri::command]
+pub async fn explain_flow_rules(
+    state: State<'_, RelayCoreState>,
+    id: String,
+    rules: Option<Vec<Rule>>,
+) -> Result<FlowMutationDiff, String> {
+    explain_flow_rules_impl(&state, id, rules).await
+}
+
+pub async fn explain_flow_rules_impl(
+    state: &RelayCoreState,
+    id: String,
+    rules: Option<Vec<Rule>>,
+) -> Result<FlowMutationDiff, String> {
+    let flow = state
+        .ctx
+        .flows
+        .get_flow(&id)
+        .await
+        .ok_or_else(|| format!("Flow not found: {id}"))?;
+
+    if let Some(candidate_rules) = rules {
+        let report =
+            relay_core_runtime::rule_engine::engine::loader::validate_rules(candidate_rules.iter());
+        if !report.is_ok() {
+            let summary = report
+                .errors
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(format!("rule validation failed: {summary}"));
+        }
+        let policy = Some(Arc::new(state.ctx.policy.policy_snapshot()));
+        let engine = RuleEngine::new(candidate_rules, vec![], policy, None);
+        Ok(simulate_rules_on_flow(&engine, &flow).await)
+    } else {
+        let engine = state.ctx.rules.get_rule_engine().await;
+        Ok(simulate_rules_on_flow(&engine, &flow).await)
+    }
+}
+
+#[tauri::command]
+pub async fn get_flow_rule_trace(
+    state: State<'_, RelayCoreState>,
+    id: String,
+) -> Result<RuleTraceSnapshot, String> {
+    get_flow_rule_trace_impl(&state, id).await
+}
+
+pub async fn get_flow_rule_trace_impl(
+    state: &RelayCoreState,
+    id: String,
+) -> Result<RuleTraceSnapshot, String> {
+    if state.ctx.flows.get_flow(&id).await.is_none() {
+        return Err(format!("Flow not found: {id}"));
+    }
+    Ok(state.ctx.flows.rule_trace(&id))
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServerReplayOptions {
+    #[serde(default = "default_true")]
+    pub match_method: bool,
+    #[serde(default)]
+    pub match_query: bool,
+    #[serde(default)]
+    pub temporary: bool,
+    #[serde(default)]
+    pub ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl Default for ServerReplayOptions {
+    fn default() -> Self {
+        Self {
+            match_method: true,
+            match_query: false,
+            temporary: false,
+            ttl_secs: None,
+            note: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerReplayResult {
+    pub rule_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction_id: Option<String>,
+    pub temporary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_secs: Option<u64>,
+    pub flow_id: String,
+    pub method: String,
+    pub url: String,
+    pub status: u16,
+}
+
+#[tauri::command]
+pub async fn server_replay_flow(
+    state: State<'_, RelayCoreState>,
+    id: String,
+    options: Option<ServerReplayOptions>,
+) -> Result<ServerReplayResult, String> {
+    server_replay_flow_impl(&state, id, options).await
+}
+
+pub async fn server_replay_flow_impl(
+    state: &RelayCoreState,
+    id: String,
+    options: Option<ServerReplayOptions>,
+) -> Result<ServerReplayResult, String> {
+    let opts = options.unwrap_or_default();
+    let flow = state
+        .ctx
+        .flows
+        .get_flow(&id)
+        .await
+        .ok_or_else(|| format!("Flow not found: {id}"))?;
+
+    let (method, url, status) = match &flow.layer {
+        Layer::Http(http) => (
+            http.request.method.clone(),
+            http.request.url.to_string(),
+            http.response.as_ref().map(|r| r.status),
+        ),
+        _ => return Err("Server replay only supports HTTP flows".to_string()),
+    };
+    let status =
+        status.ok_or_else(|| "Flow has no recorded HTTP response to replay".to_string())?;
+
+    let rule_id = format!("server-replay-{id}");
+    let rule = relay_core_runtime::rule::build_server_replay_rule(
+        &flow,
+        relay_core_runtime::rule::ServerReplayRuleConfig {
+            rule_id: rule_id.clone(),
+            match_method: opts.match_method,
+            match_query: opts.match_query,
+        },
+    )?;
+
+    if opts.temporary || opts.ttl_secs.is_some() {
+        let ttl = opts
+            .ttl_secs
+            .or(Some(relay_core_runtime::services::DEFAULT_RULE_TX_TTL_SECS));
+        let info = state
+            .ctx
+            .rules
+            .begin_rule_transaction_from(
+                AuditActor::Tauri,
+                vec![rule],
+                ttl,
+                opts.note.or_else(|| Some(format!("server-replay:{id}"))),
+            )
+            .await?;
+        Ok(ServerReplayResult {
+            rule_id,
+            transaction_id: Some(info.transaction_id),
+            temporary: true,
+            ttl_secs: info.ttl_secs,
+            flow_id: id,
+            method,
+            url,
+            status,
+        })
+    } else {
+        state
+            .ctx
+            .rules
+            .upsert_rule_from(
+                AuditActor::Tauri,
+                "rule.server_replay",
+                rule_id.clone(),
+                serde_json::json!({ "command": "server_replay_flow", "flow_id": id }),
+                rule,
+            )
+            .await?;
+        Ok(ServerReplayResult {
+            rule_id,
+            transaction_id: None,
+            temporary: false,
+            ttl_secs: None,
+            flow_id: id,
+            method,
+            url,
+            status,
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn export_har(
+    state: State<'_, RelayCoreState>,
+    id: Option<String>,
+    query: Option<FlowQuery>,
+) -> Result<serde_json::Value, String> {
+    export_har_impl(&state, id, query).await
+}
+
+pub async fn export_har_impl(
+    state: &RelayCoreState,
+    id: Option<String>,
+    query: Option<FlowQuery>,
+) -> Result<serde_json::Value, String> {
+    let entries = if let Some(flow_id) = id {
+        let flow = state
+            .ctx
+            .flows
+            .get_flow(&flow_id)
+            .await
+            .ok_or_else(|| format!("Flow not found: {flow_id}"))?;
+        vec![flow_to_har_entry(&flow)]
+    } else {
+        let mut q = query.unwrap_or_default();
+        if q.limit.is_none() {
+            q.limit = Some(50);
+        }
+        let summaries = state.ctx.flows.search_flows(q).await;
+        let mut out = Vec::with_capacity(summaries.len());
+        for s in summaries {
+            if let Some(flow) = state.ctx.flows.get_flow(&s.id).await {
+                out.push(flow_to_har_entry(&flow));
+            }
+        }
+        out
+    };
+    Ok(entries_to_har_log(entries))
+}
+
+#[tauri::command]
+pub async fn import_har(
+    state: State<'_, RelayCoreState>,
+    har: serde_json::Value,
+) -> Result<HarImportSummary, String> {
+    import_har_impl(&state, &har).await
+}
+
+pub async fn import_har_impl(
+    state: &RelayCoreState,
+    har: &serde_json::Value,
+) -> Result<HarImportSummary, String> {
+    state.ctx.flows.import_har(har).await
+}
+
+#[tauri::command]
+pub async fn analyze_traffic(
+    state: State<'_, RelayCoreState>,
+    host: Option<String>,
+    path_contains: Option<String>,
+    limit: Option<usize>,
+    top_n: Option<usize>,
+) -> Result<TrafficAnalysis, String> {
+    Ok(analyze_traffic_impl(&state, host, path_contains, limit, top_n).await)
+}
+
+pub async fn analyze_traffic_impl(
+    state: &RelayCoreState,
+    host: Option<String>,
+    path_contains: Option<String>,
+    limit: Option<usize>,
+    top_n: Option<usize>,
+) -> TrafficAnalysis {
+    let limit = limit.unwrap_or(500).clamp(1, 2000);
+    let top_n = top_n.unwrap_or(10).clamp(1, 50);
+    let summaries = state
+        .ctx
+        .flows
+        .search_flows(FlowQuery {
+            host,
+            path_contains,
+            limit: Some(limit),
+            offset: Some(0),
+            ..Default::default()
+        })
+        .await;
+    analyze_flow_summaries(&summaries, top_n)
+}
+
+#[tauri::command]
+pub async fn clear_captured_flows(state: State<'_, RelayCoreState>) -> Result<(u64, u64), String> {
+    clear_captured_flows_impl(&state).await
+}
+
+pub async fn clear_captured_flows_impl(state: &RelayCoreState) -> Result<(u64, u64), String> {
+    state.ctx.flows.clear_captured_flows().await
 }
 
 #[cfg(test)]

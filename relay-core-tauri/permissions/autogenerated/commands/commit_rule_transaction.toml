@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-commit-rule-transaction"
+description = "Enables the commit_rule_transaction command without any pre-configured scope."
+commands.allow = ["commit_rule_transaction"]
+
+[[permission]]
+identifier = "deny-commit-rule-transaction"
+description = "Denies the commit_rule_transaction command without any pre-configured scope."
+commands.deny = ["commit_rule_transaction"]

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-begin-rule-transaction"
+description = "Enables the begin_rule_transaction command without any pre-configured scope."
+commands.allow = ["begin_rule_transaction"]
+
+[[permission]]
+identifier = "deny-begin-rule-transaction"
+description = "Denies the begin_rule_transaction command without any pre-configured scope."
+commands.deny = ["begin_rule_transaction"]

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-explain-flow-rules"
+description = "Enables the explain_flow_rules command without any pre-configured scope."
+commands.allow = ["explain_flow_rules"]
+
+[[permission]]
+identifier = "deny-explain-flow-rules"
+description = "Denies the explain_flow_rules command without any pre-configured scope."
+commands.deny = ["explain_flow_rules"]

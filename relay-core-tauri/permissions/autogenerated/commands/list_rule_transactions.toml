@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-list-rule-transactions"
+description = "Enables the list_rule_transactions command without any pre-configured scope."
+commands.allow = ["list_rule_transactions"]
+
+[[permission]]
+identifier = "deny-list-rule-transactions"
+description = "Denies the list_rule_transactions command without any pre-configured scope."
+commands.deny = ["list_rule_transactions"]

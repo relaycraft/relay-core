@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-inspect-flow"
+description = "Enables the inspect_flow command without any pre-configured scope."
+commands.allow = ["inspect_flow"]
+
+[[permission]]
+identifier = "deny-inspect-flow"
+description = "Denies the inspect_flow command without any pre-configured scope."
+commands.deny = ["inspect_flow"]

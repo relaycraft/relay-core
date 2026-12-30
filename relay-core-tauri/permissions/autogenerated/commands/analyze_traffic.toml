@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-analyze-traffic"
+description = "Enables the analyze_traffic command without any pre-configured scope."
+commands.allow = ["analyze_traffic"]
+
+[[permission]]
+identifier = "deny-analyze-traffic"
+description = "Denies the analyze_traffic command without any pre-configured scope."
+commands.deny = ["analyze_traffic"]

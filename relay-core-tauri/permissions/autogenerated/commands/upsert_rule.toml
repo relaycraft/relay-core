@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-upsert-rule"
+description = "Enables the upsert_rule command without any pre-configured scope."
+commands.allow = ["upsert_rule"]
+
+[[permission]]
+identifier = "deny-upsert-rule"
+description = "Denies the upsert_rule command without any pre-configured scope."
+commands.deny = ["upsert_rule"]

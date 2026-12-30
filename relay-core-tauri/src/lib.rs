@@ -1,8 +1,8 @@
 use relay_core_runtime::CoreState;
 pub use relay_core_runtime::rule::InterceptRule;
 use relay_core_runtime::services::{
-    AuditService, FlowReadService, InterceptService, PolicyService, RuleService,
-    RuntimeStatusService, ScriptService,
+    AuditService, CoreListenerService, FlowReadService, InterceptService, ListenerService,
+    PolicyService, RuleService, RuntimeStatusService, ScriptService,
 };
 use std::sync::Arc;
 use tauri::{Manager, Runtime};
@@ -20,6 +20,7 @@ pub struct TauriContext {
     pub audit: Arc<dyn AuditService>,
     pub status: Arc<dyn RuntimeStatusService>,
     pub script: Arc<dyn ScriptService>,
+    pub listeners: Arc<dyn ListenerService>,
 }
 
 impl TauriContext {
@@ -32,6 +33,7 @@ impl TauriContext {
             audit: core.clone(),
             status: core.clone(),
             script: core.clone(),
+            listeners: Arc::new(CoreListenerService::new(core)),
         }
     }
 }
@@ -74,13 +76,32 @@ pub fn init<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
             commands::get_core_status,
             commands::get_core_metrics,
             commands::get_policy,
-            commands::get_pending_intercepts,
-            commands::get_recent_audit,
-            commands::get_flow_detail,
-            commands::resume_flow,
-            commands::set_intercept_rule,
             commands::update_policy,
             commands::patch_policy,
+            commands::get_pending_intercepts,
+            commands::get_recent_audit,
+            commands::search_flows,
+            commands::get_flow_detail,
+            commands::inspect_flow,
+            commands::explain_flow_rules,
+            commands::get_flow_rule_trace,
+            commands::server_replay_flow,
+            commands::export_har,
+            commands::import_har,
+            commands::analyze_traffic,
+            commands::clear_captured_flows,
+            commands::resume_flow,
+            commands::list_rules,
+            commands::upsert_rule,
+            commands::delete_rule,
+            commands::list_rule_transactions,
+            commands::begin_rule_transaction,
+            commands::commit_rule_transaction,
+            commands::rollback_rule_transaction,
+            commands::set_intercept_rule,
+            commands::list_listeners,
+            commands::start_listener,
+            commands::stop_listener,
             commands::load_script,
             commands::get_ca_cert_path,
             commands::install_ca_cert

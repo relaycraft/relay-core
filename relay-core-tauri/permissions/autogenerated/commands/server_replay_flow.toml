@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-server-replay-flow"
+description = "Enables the server_replay_flow command without any pre-configured scope."
+commands.allow = ["server_replay_flow"]
+
+[[permission]]
+identifier = "deny-server-replay-flow"
+description = "Denies the server_replay_flow command without any pre-configured scope."
+commands.deny = ["server_replay_flow"]

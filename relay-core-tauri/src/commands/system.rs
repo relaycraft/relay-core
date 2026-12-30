@@ -3,6 +3,7 @@ use crate::commands::flow::TauriFlowSink;
 use crate::interceptor::TauriInterceptor;
 use relay_core_api::policy::{ProxyPolicy, ProxyPolicyPatch};
 use relay_core_runtime::audit::AuditActor;
+use relay_core_runtime::services::{ListenerStartRequest, ListenerStatus};
 use relay_core_runtime::{
     CoreAuditSnapshot, CoreInterceptSnapshot, CoreMetrics, CoreStatusSnapshot, ProxyConfig,
     ProxySpawnResult, ProxyStopResult,
@@ -49,8 +50,7 @@ pub fn get_policy(state: State<'_, RelayCoreState>) -> ProxyPolicy {
 
 #[tauri::command]
 pub fn update_policy(state: State<'_, RelayCoreState>, policy: ProxyPolicy) -> Result<(), String> {
-    update_policy_impl(&state, policy);
-    Ok(())
+    update_policy_impl(&state, policy)
 }
 
 #[tauri::command]
@@ -58,8 +58,7 @@ pub fn patch_policy(
     state: State<'_, RelayCoreState>,
     patch: ProxyPolicyPatch,
 ) -> Result<(), String> {
-    patch_policy_impl(&state, patch);
-    Ok(())
+    patch_policy_impl(&state, patch)
 }
 
 pub async fn get_pending_intercepts_impl(state: &RelayCoreState) -> CoreInterceptSnapshot {
@@ -74,18 +73,26 @@ pub fn get_policy_impl(state: &RelayCoreState) -> ProxyPolicy {
     state.ctx.policy.policy_snapshot()
 }
 
-pub fn update_policy_impl(state: &RelayCoreState, policy: ProxyPolicy) {
+pub fn update_policy_impl(state: &RelayCoreState, policy: ProxyPolicy) -> Result<(), String> {
+    relay_core_lib::proxy::upstream_tls::validate(&policy.upstream_tls)
+        .map_err(|e| e.to_string())?;
     state
         .ctx
         .policy
         .update_policy_from(AuditActor::Tauri, "tauri.policy".to_string(), policy);
+    Ok(())
 }
 
-pub fn patch_policy_impl(state: &RelayCoreState, patch: ProxyPolicyPatch) {
+pub fn patch_policy_impl(state: &RelayCoreState, patch: ProxyPolicyPatch) -> Result<(), String> {
+    let mut candidate = state.ctx.policy.policy_snapshot();
+    candidate.apply_patch(patch.clone());
+    relay_core_lib::proxy::upstream_tls::validate(&candidate.upstream_tls)
+        .map_err(|e| e.to_string())?;
     state
         .ctx
         .policy
         .patch_policy_from(AuditActor::Tauri, "tauri.policy.patch".to_string(), patch);
+    Ok(())
 }
 
 #[tauri::command]
@@ -98,6 +105,51 @@ pub async fn stop_core_proxy_impl(state: &RelayCoreState) -> Result<String, Stri
         ProxyStopResult::NotRunning => Ok("Not running".to_string()),
         ProxyStopResult::Stopping => Ok("stopped".to_string()),
     }
+}
+
+#[tauri::command]
+pub fn list_listeners(state: State<'_, RelayCoreState>) -> Vec<ListenerStatus> {
+    list_listeners_impl(&state)
+}
+
+pub fn list_listeners_impl(state: &RelayCoreState) -> Vec<ListenerStatus> {
+    state.ctx.listeners.list_listeners()
+}
+
+#[tauri::command]
+pub async fn start_listener(
+    state: State<'_, RelayCoreState>,
+    request: ListenerStartRequest,
+) -> Result<ListenerStatus, String> {
+    start_listener_impl(&state, request).await
+}
+
+pub async fn start_listener_impl(
+    state: &RelayCoreState,
+    request: ListenerStartRequest,
+) -> Result<ListenerStatus, String> {
+    state
+        .ctx
+        .listeners
+        .start_listener(request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn stop_listener(
+    state: State<'_, RelayCoreState>,
+    id: String,
+) -> Result<ListenerStatus, String> {
+    stop_listener_impl(&state, &id)
+}
+
+pub fn stop_listener_impl(state: &RelayCoreState, id: &str) -> Result<ListenerStatus, String> {
+    state
+        .ctx
+        .listeners
+        .stop_listener(id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -403,7 +455,8 @@ mod tests {
                 },
                 ..Default::default()
             },
-        );
+        )
+        .expect("policy update should succeed");
 
         let policy = get_policy_impl(&state);
         assert!(policy.redaction.enabled);
@@ -433,7 +486,8 @@ mod tests {
                 upstream: None,
                 retention: None,
             },
-        );
+        )
+        .expect("policy patch should succeed");
 
         let after = get_policy_impl(&state);
         assert_eq!(after.request_timeout_ms, before.request_timeout_ms);

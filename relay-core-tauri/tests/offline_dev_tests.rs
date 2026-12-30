@@ -676,3 +676,418 @@ async fn test_rule_engine_inspect_action() {
         ),
     }
 }
+
+#[tokio::test]
+async fn test_tauri_har_import_export_and_inspect_roundtrip() {
+    use relay_core_api::inspector::InspectedContent;
+    use relay_core_tauri::commands::{
+        clear_captured_flows_impl, export_har_impl, import_har_impl, inspect_flow_impl,
+        search_flows_impl,
+    };
+
+    let state = RelayCoreState::new_async().await;
+    let har = serde_json::json!({
+        "log": {
+            "version": "1.2",
+            "creator": { "name": "test", "version": "1.0" },
+            "entries": [{
+                "startedDateTime": "2026-12-30T10:00:00Z",
+                "time": 42,
+                "request": {
+                    "method": "POST",
+                    "url": "https://api.example.com/graphql",
+                    "httpVersion": "HTTP/1.1",
+                    "headers": [{ "name": "Content-Type", "value": "application/json" }],
+                    "queryString": [],
+                    "cookies": [],
+                    "postData": {
+                        "mimeType": "application/json",
+                        "text": "{\"operationName\":\"GetUser\",\"query\":\"query GetUser { user { id } }\",\"variables\":{\"id\":1}}"
+                    }
+                },
+                "response": {
+                    "status": 200,
+                    "statusText": "OK",
+                    "httpVersion": "HTTP/1.1",
+                    "headers": [{ "name": "Content-Type", "value": "application/json" }],
+                    "cookies": [],
+                    "content": {
+                        "size": 25,
+                        "mimeType": "application/json",
+                        "text": "{\"data\":{\"user\":{\"id\":1}}}"
+                    }
+                },
+                "timings": { "wait": 30, "receive": 12 }
+            }]
+        }
+    });
+
+    let summary = import_har_impl(&state, &har)
+        .await
+        .expect("HAR import should succeed");
+    assert_eq!(summary.imported, 1);
+    assert_eq!(summary.skipped, 0);
+    let flow_id = summary.flow_ids[0].clone();
+
+    let found = search_flows_impl(&state, None).await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, flow_id);
+
+    let inspected = inspect_flow_impl(&state, flow_id.clone())
+        .await
+        .expect("inspect_flow should succeed");
+    assert_eq!(inspected.flow_id, flow_id);
+    assert!(matches!(
+        inspected.request.as_ref().map(|r| &r.content),
+        Some(InspectedContent::GraphqlRequest { .. })
+    ));
+    assert!(matches!(
+        inspected.response.as_ref().map(|r| &r.content),
+        Some(InspectedContent::GraphqlResponse { has_data: true, .. })
+    ));
+
+    let exported = export_har_impl(&state, Some(flow_id.clone()), None)
+        .await
+        .expect("export_har should succeed");
+    assert_eq!(exported["log"]["entries"].as_array().map(Vec::len), Some(1));
+
+    let (removed_flows, _) = clear_captured_flows_impl(&state)
+        .await
+        .expect("clear_captured_flows should succeed");
+    assert!(removed_flows >= 1 || search_flows_impl(&state, None).await.is_empty());
+    assert!(search_flows_impl(&state, None).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_tauri_explain_flow_rules_and_server_replay() {
+    use relay_core_tauri::commands::{
+        ServerReplayOptions, explain_flow_rules_impl, get_flow_rule_trace_impl, list_rules_impl,
+        rollback_rule_transaction_impl, server_replay_flow_impl,
+    };
+
+    let state = RelayCoreState::new_async().await;
+    let mut flow = create_test_flow("https://shop.example.com/v1/cart", "GET");
+    if let Layer::Http(ref mut http) = flow.layer {
+        http.response = Some(HttpResponse {
+            status: 200,
+            status_text: "OK".to_string(),
+            version: "HTTP/1.1".to_string(),
+            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            cookies: vec![],
+            body: Some(BodyData {
+                encoding: "utf8".to_string(),
+                content: "{\"items\":3}".to_string(),
+                size: 11,
+                grpc: None,
+            }),
+            trailers: vec![],
+            timing: ResponseTiming {
+                time_to_first_byte: Some(10),
+                time_to_last_byte: Some(25),
+                connect_time_ms: None,
+                ssl_time_ms: None,
+            },
+            sse_events: vec![],
+            upstream_certificates: vec![],
+        });
+    }
+    let flow_id = flow.id.to_string();
+    state.core.upsert_flow(Box::new(flow));
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    let candidate_rule = Rule {
+        id: "dry-run-header".to_string(),
+        name: "Dry Run Add Header".to_string(),
+        active: true,
+        stage: RuleStage::RequestHeaders,
+        priority: 10,
+        termination: RuleTermination::Continue,
+        filter: Filter::Url(StringMatcher::Contains("/v1/cart".to_string())),
+        actions: vec![Action::AddRequestHeader {
+            name: "X-Dry-Run".to_string(),
+            value: "1".to_string(),
+        }],
+        constraints: None,
+    };
+
+    let diff = explain_flow_rules_impl(&state, flow_id.clone(), Some(vec![candidate_rule]))
+        .await
+        .expect("explain_flow_rules should succeed");
+    assert!(diff.dry_run);
+    assert!(diff.has_changes);
+    assert_eq!(diff.matched_rules, vec!["dry-run-header".to_string()]);
+
+    let trace = get_flow_rule_trace_impl(&state, flow_id.clone())
+        .await
+        .expect("get_flow_rule_trace should succeed");
+    assert!(trace.events.is_empty());
+
+    let replay = server_replay_flow_impl(
+        &state,
+        flow_id.clone(),
+        Some(ServerReplayOptions {
+            temporary: true,
+            ttl_secs: Some(120),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("server_replay_flow should succeed");
+    assert!(replay.temporary);
+    assert_eq!(replay.status, 200);
+    let tx_id = replay
+        .transaction_id
+        .expect("temporary server replay should create a transaction");
+    assert!(
+        list_rules_impl(&state)
+            .await
+            .iter()
+            .any(|r| r.id == replay.rule_id)
+    );
+
+    let rolled = rollback_rule_transaction_impl(&state, &tx_id)
+        .await
+        .expect("rollback should remove temporary server replay rule");
+    assert!(rolled.removed_rule_ids.contains(&replay.rule_id));
+    assert!(list_rules_impl(&state).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_tauri_rule_transactions_begin_commit_rollback() {
+    use relay_core_tauri::commands::{
+        begin_rule_transaction_impl, commit_rule_transaction_impl, delete_rule_impl,
+        list_rule_transactions_impl, list_rules_impl, rollback_rule_transaction_impl,
+        upsert_rule_impl,
+    };
+
+    let state = RelayCoreState::new_async().await;
+    let base_rule = Rule {
+        id: "r-base".to_string(),
+        name: "Base".to_string(),
+        active: true,
+        stage: RuleStage::RequestHeaders,
+        priority: 10,
+        termination: RuleTermination::Continue,
+        filter: Filter::Url(StringMatcher::Contains("example.com".to_string())),
+        actions: vec![Action::Tag {
+            key: "env".to_string(),
+            value: "base".to_string(),
+        }],
+        constraints: None,
+    };
+    upsert_rule_impl(&state, base_rule.clone())
+        .await
+        .expect("upsert base rule");
+
+    // 1. Begin temporary overwrite & rollback restores original
+    let mut temp_override = base_rule.clone();
+    temp_override.name = "Temporary Override".to_string();
+    let tx = begin_rule_transaction_impl(
+        &state,
+        vec![temp_override],
+        Some(60),
+        Some("canary".to_string()),
+    )
+    .await
+    .expect("begin tx");
+    assert_eq!(list_rule_transactions_impl(&state).len(), 1);
+    assert_eq!(list_rules_impl(&state).await[0].name, "Temporary Override");
+
+    let rolled = rollback_rule_transaction_impl(&state, &tx.transaction_id)
+        .await
+        .expect("rollback tx");
+    assert_eq!(rolled.restored_rule_ids, vec!["r-base".to_string()]);
+    assert_eq!(list_rules_impl(&state).await[0].name, "Base");
+    assert!(list_rule_transactions_impl(&state).is_empty());
+
+    // 2. Begin temporary new rule & commit promotes it permanently
+    let mut temp_new = base_rule;
+    temp_new.id = "r-promoted".to_string();
+    let tx2 = begin_rule_transaction_impl(&state, vec![temp_new], Some(60), None)
+        .await
+        .expect("begin tx2");
+    commit_rule_transaction_impl(&state, &tx2.transaction_id)
+        .await
+        .expect("commit tx2");
+    assert!(list_rule_transactions_impl(&state).is_empty());
+    assert!(
+        list_rules_impl(&state)
+            .await
+            .iter()
+            .any(|r| r.id == "r-promoted")
+    );
+    assert!(
+        delete_rule_impl(&state, "r-promoted")
+            .await
+            .expect("delete promoted rule")
+    );
+}
+
+#[tokio::test]
+async fn test_tauri_analyze_traffic_clusters_endpoints() {
+    use relay_core_tauri::commands::analyze_traffic_impl;
+
+    let state = RelayCoreState::new_async().await;
+    for (path, status, ms) in [
+        ("/v1/users/101", 200u16, 12i64),
+        ("/v1/users/202", 503u16, 180i64),
+        ("/v1/health", 200u16, 4i64),
+    ] {
+        let mut flow = create_test_flow(&format!("https://api.example.com{path}"), "GET");
+        flow.end_time = Some(flow.start_time + chrono::Duration::milliseconds(ms));
+        if let Layer::Http(ref mut http) = flow.layer {
+            http.response = Some(HttpResponse {
+                status,
+                status_text: "OK".to_string(),
+                version: "HTTP/1.1".to_string(),
+                headers: vec![],
+                cookies: vec![],
+                body: None,
+                trailers: vec![],
+                timing: ResponseTiming {
+                    time_to_first_byte: Some(ms as u64),
+                    time_to_last_byte: Some(ms as u64),
+                    connect_time_ms: None,
+                    ssl_time_ms: None,
+                },
+                sse_events: vec![],
+                upstream_certificates: vec![],
+            });
+        }
+        state.core.upsert_flow(Box::new(flow));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+    let analysis = analyze_traffic_impl(&state, None, None, Some(100), Some(10)).await;
+    assert_eq!(analysis.total_flows, 3);
+    assert_eq!(analysis.error_flows, 1);
+    assert_eq!(analysis.status_buckets.s2xx, 2);
+    assert_eq!(analysis.status_buckets.s5xx, 1);
+    assert_eq!(analysis.top_failing_endpoints.len(), 1);
+    assert_eq!(
+        analysis.top_failing_endpoints[0].path_template,
+        "/v1/users/{id}"
+    );
+    assert_eq!(analysis.top_failing_endpoints[0].count, 2);
+}
+
+#[tokio::test]
+async fn test_tauri_managed_listeners_start_list_conflict_stop() {
+    use relay_core_runtime::services::{ListenerMode, ListenerStartRequest, ListenerState};
+    use relay_core_tauri::commands::{
+        list_listeners_impl, start_listener_impl, stop_listener_impl,
+    };
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = RelayCoreState::new_async().await;
+    assert!(list_listeners_impl(&state).is_empty());
+
+    let started = start_listener_impl(
+        &state,
+        ListenerStartRequest {
+            id: "desktop-rev".to_string(),
+            port: 0,
+            mode: ListenerMode::Reverse {
+                upstream: "http://127.0.0.1:9999".to_string(),
+                preserve_host: true,
+                tls: false,
+                tls_domain: None,
+                tls_cert: None,
+                tls_key: None,
+            },
+            ca_cert: Some(dir.path().join("ca_cert.pem")),
+            ca_key: Some(dir.path().join("ca_key.pem")),
+        },
+    )
+    .await
+    .expect("start_listener should succeed");
+    assert_eq!(started.id, "desktop-rev");
+    assert_eq!(started.state, ListenerState::Running);
+    assert!(started.port > 0);
+    assert_eq!(list_listeners_impl(&state).len(), 1);
+
+    // Duplicate id rejected
+    let dup = start_listener_impl(
+        &state,
+        ListenerStartRequest {
+            id: "desktop-rev".to_string(),
+            port: 0,
+            mode: ListenerMode::Forward,
+            ca_cert: Some(dir.path().join("ca_cert.pem")),
+            ca_key: Some(dir.path().join("ca_key.pem")),
+        },
+    )
+    .await;
+    assert!(dup.is_err(), "duplicate listener id must be rejected");
+
+    let stopped = stop_listener_impl(&state, "desktop-rev").expect("stop_listener should succeed");
+    assert_eq!(stopped.state, ListenerState::Stopped);
+}
+
+#[tokio::test]
+async fn test_tauri_policy_supports_mtls_and_tls_key_log() {
+    use relay_core_api::policy::{ClientCertRule, ProxyPolicyPatch, TlsPolicy, UpstreamTlsPolicy};
+    use relay_core_lib::tls::CertificateAuthority;
+    use relay_core_tauri::commands::{get_policy_impl, patch_policy_impl};
+    use std::path::PathBuf;
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let state = RelayCoreState::new_async().await;
+
+    // 1. Missing PEM files must be rejected explicitly rather than silently dropped.
+    let bad = patch_policy_impl(
+        &state,
+        ProxyPolicyPatch {
+            redaction: None,
+            tls: None,
+            upstream_tls: Some(UpstreamTlsPolicy {
+                client_certs: vec![ClientCertRule {
+                    host: "*.corp.internal".to_string(),
+                    cert_path: PathBuf::from("/nonexistent/client.pem"),
+                    key_path: PathBuf::from("/nonexistent/client-key.pem"),
+                }],
+                ..Default::default()
+            }),
+            upstream: None,
+            retention: None,
+        },
+    );
+    assert!(bad.is_err(), "missing mTLS PEM paths must fail validation");
+
+    // 2. Valid PEM cert/key pair + TLS key_log_path round-trip cleanly.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cert_path = dir.path().join("client.pem");
+    let key_path = dir.path().join("client-key.pem");
+    let _ca = CertificateAuthority::load_or_create(&cert_path, &key_path)
+        .expect("generate valid test PEM pair");
+
+    let key_log = dir.path().join("sslkeylog.txt");
+    patch_policy_impl(
+        &state,
+        ProxyPolicyPatch {
+            redaction: None,
+            tls: Some(TlsPolicy {
+                passthrough_hosts: vec!["pinned.example.com".to_string()],
+                drop_hosts: vec![],
+                key_log_path: Some(key_log.clone()),
+            }),
+            upstream_tls: Some(UpstreamTlsPolicy {
+                client_certs: vec![ClientCertRule {
+                    host: "*.corp.internal".to_string(),
+                    cert_path,
+                    key_path,
+                }],
+                ..Default::default()
+            }),
+            upstream: None,
+            retention: None,
+        },
+    )
+    .expect("valid mTLS + TLS key log patch should succeed");
+
+    let policy = get_policy_impl(&state);
+    assert_eq!(policy.tls.key_log_path, Some(key_log));
+    assert_eq!(policy.upstream_tls.client_certs.len(), 1);
+    assert_eq!(policy.upstream_tls.client_certs[0].host, "*.corp.internal");
+}

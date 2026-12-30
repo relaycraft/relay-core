@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-patch-policy"
+description = "Enables the patch_policy command without any pre-configured scope."
+commands.allow = ["patch_policy"]
+
+[[permission]]
+identifier = "deny-patch-policy"
+description = "Denies the patch_policy command without any pre-configured scope."
+commands.deny = ["patch_policy"]
