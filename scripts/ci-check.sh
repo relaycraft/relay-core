@@ -5,6 +5,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+echo "==> openapi ts contract check"
+node "$ROOT/scripts/gen-openapi-types.mjs" --check
+
 echo "==> webui build"
 "$ROOT/scripts/webui-build.sh"
 

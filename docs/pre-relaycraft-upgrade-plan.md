@@ -56,23 +56,21 @@
 
 ---
 
-## Wave 3 — `relay-core-tauri` Alignment & Contract Freeze (Pre-RelayCraft Integration)
+## Wave 3 — `relay-core-tauri` Alignment & Contract Freeze (Pre-RelayCraft Integration) — ✅ Engineering Completed (2026-12-31; ready for `v0.19.0` release freeze)
 
-1. **`relay-core-tauri` Command Parity**
-   - Expose all `v0.16`–`v0.19` core capabilities via narrow `relay-core-runtime` service traits (no duplicated logic):
-     - Semantic flow inspection (`inspect_flow`)
-     - Dry-run rule diff (`explain_flow_rules`)
-     - Scoped temporary rule transactions (`begin` / `list` / `commit` / `rollback`)
-     - Server-side response replay (`server_replay_flow`)
-     - HAR 1.2 import/export (`import_har` / `export_har`)
-     - Managed forward & HTTP/HTTPS reverse listeners (`list` / `start` / `stop`)
-     - Traffic diagnostics (`analyze_traffic`)
-     - Per-host mTLS policy updates
-   - Lock every command with offline contract tests in `relay-core-tauri/tests/offline_dev_tests.rs`.
-2. **OpenAPI 3.1 Full Schemas + Generated TypeScript Contract**
-   - Flesh out request/response schemas in `/api/v1/openapi.json` and add a deterministic TS types generator script + CI drift check so `webui/` and `relaycraft-next` share one contract.
-3. **Release Freeze (`v0.19.0`)**
-   - Full `./scripts/ci-check.sh`, performance baseline, headless Chrome UI suite, and `v0.19.0` release as the stable base for RelayCraft's desktop upgrade.
+1. **`relay-core-tauri` Command Parity** — ✅
+   - Extracted shared `relay-core-api::analysis` (`analyze_flow_summaries`) reused by MCP, HTTP (`GET /api/v1/flows/analyze`), and Tauri (`analyze_traffic`) with zero duplicated logic.
+   - Wired `TauriContext.listeners` (`CoreListenerService`) and exposed full command parity in `relay-core-tauri` (and Tauri v2 `build.rs` permissions):
+     - `search_flows`, `inspect_flow`, `explain_flow_rules`, `get_flow_rule_trace`, `server_replay_flow`, `export_har`, `import_har`, `analyze_traffic`, `clear_captured_flows`
+     - `list_rules`, `upsert_rule`, `delete_rule`, `list_rule_transactions`, `begin_rule_transaction`, `commit_rule_transaction`, `rollback_rule_transaction`
+     - `list_listeners`, `start_listener`, `stop_listener`
+     - Strict `upstream_tls` validation on `update_policy` / `patch_policy` (per-host mTLS + TLS `key_log_path`).
+   - Locked with 6 new offline contract tests in `relay-core-tauri/tests/offline_dev_tests.rs` (81/81 `relay-core-tauri` tests passing).
+2. **OpenAPI 3.1 Full Schemas + Generated TypeScript Contract** — ✅
+   - Expanded `relay-core-http/src/routes/openapi.rs` with complete typed `components.schemas` + `/api/v1/flows/analyze` + `$ref` integrity test.
+   - Added zero-dependency deterministic generator `scripts/gen-openapi-types.mjs` emitting `webui/src/types/openapi.generated.ts`, enforced by `node scripts/gen-openapi-types.mjs --check` in `scripts/ci-check.sh` and verified by `webui/src/types/openapi.generated.test.ts`.
+3. **Release Freeze (`v0.19.0`)** — ⏳ Ready on confirmation
+   - Full `./scripts/ci-check.sh` verified green (1,100 Rust + 126 WebUI tests); awaiting explicit confirmation to run `v0.19.0` release baseline, version bump, and tag push.
 
 ---
 

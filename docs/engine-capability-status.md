@@ -25,7 +25,7 @@
 
 - **Status**: Refreshed at `v0.18.0`（2026-12-30）
 - **Date**: 2026-12-30
-- **Version**: `v0.18.0` + Wave 1/2（基线 `baseline_v0.18.0.{json,md}` + `baseline_tls_v0.18.0.{json,md}`；实测 1,090 Rust + 124 WebUI 用例全绿）
+- **Version**: `v0.18.0` + Wave 1–3（基线 `baseline_v0.18.0.{json,md}` + `baseline_tls_v0.18.0.{json,md}`；实测 1,100 Rust + 126 WebUI 用例全绿）
 - **方法**: 6 个独立只读审计 + 1 次实测；每条结论均以 `file:line` 或可复现命令为依据
 - **与路线图的关系**: [`l7-first-engine-evolution-roadmap.md`](./l7-first-engine-evolution-roadmap.md) 仍是**规划与验收的唯一权威**。
   本文只回答「**现状是什么**」，并为下一步排序提供证据。凡两者冲突，以代码与实测为准，并应修正路线图。
@@ -60,7 +60,7 @@
 而 `metrics.rs` 里每个 `inc_*`/`add_*`/`note_*` 都有生产调用点；审计点名的 `proxy_invalid_method_total`
 与 `proxy_retry_total` 早已从导出面**移除**（`metrics.rs` 有注释说明理由）。fuzz **明确不承诺**（决策 0011）；soak 不阻塞 PR 且仅限 Linux |
 | §16 Security / Privacy | **Partial**（2026-10-28 更新） | 落盘前脱敏（header/query **默认开启**，body opt-in）、MapLocal sandbox、env/fetch 白名单、API 默认 loopback、CA 私钥 `0600`、`cargo-deny` + Dependabot 已接 CI | `redact_bodies` 仍为 opt-in（改 body 会改变规则/脚本看到的载荷）；advisories 只报告、不阻塞发布（决策 0004） |
-| §17 Adapters 对齐 | **Working**（2026-12-30 扩） | 窄 service trait 存在（含 `ListenerService`），Tauri 特有字段留在 adapter；旧 CLI 控制面已删除（决策 0007）；HTTP、MCP、CLI 与 WebUI 已全栈对齐（`flows inspect/explain/server-replay`、`rules transactions/commit/rollback`、`--upstream-client-cert` mTLS、多监听与 HAR 1.2）；**OpenAPI 3.1 规范端点已上线**（`GET /api/v1/openapi.json` 覆盖全量 `/api/v1/*` 路由与核心 schema，`/api/v1/version` 完整声明全部能力） | 自动 TS/Swift SDK codegen 属后续演进 |
+| §17 Adapters 对齐 | **Working**（2026-12-30 扩） | 窄 service trait 存在（含 `ListenerService`、`relay-core-api::analysis` 共享诊断），Tauri 特有字段留在 adapter；旧 CLI 控制面已删除（决策 0007）；**HTTP、MCP、CLI、WebUI 与 `relay-core-tauri` 五端全栈对齐**（`search_flows` / `inspect_flow` / `explain_flow_rules` / `get_flow_rule_trace` / `server_replay_flow` / `export_har` / `import_har` / `analyze_traffic` / 规则与临时规则事务 / 受管多监听 / mTLS 与 TLS key log 校验，均在 `offline_dev_tests.rs` 锁定并在 `build.rs` 声明 Tauri v2 权限）；**OpenAPI 3.1 完整 schema + 零依赖 TS 契约生成与 CI 漂移检查已上线**（`GET /api/v1/openapi.json` → `scripts/gen-openapi-types.mjs --check` → `webui/src/types/openapi.generated.ts`） | Swift SDK codegen 属后续按需演进 |
 | §18 MCP / AI-Native | **Working**（2026-12-30 扩） | 34 个工具 + 5 个资源，类型化输出；含多监听管理、`get_flow_rule_trace`、`inspect_flow_body`（含 MessagePack/CBOR/Socket.IO）、`diff_flow_rules`、`server_replay_flow`、**`import_har`（支持内联 JSON 与本地 `.har` 文件导入）**、**`analyze_traffic`（端点模板聚类、错误率、状态码分桶与 p50/p95/max 延迟诊断）**及临时规则事务 4 工具；`resources.subscribe` 与写工具 `idempotency_key` 已实现 | `replay_flow` 有意产生新 flow（不是幂等操作）；跨 flow 因果链路分析属后续演进 |
 | §19/§20 阶段计划 | **Partial** | Phase A 的数据面关口基本走完 | Phase A 的「关系字段/typed event 基础」未完成；§20「设计」桶里 DNS/SOCKS5/WireGuard/gRPC **无任何设计产物** |
 | **发布 / 分发 / Web UI**（路线图未治理） | **Working** | crates.io + npm（`@relay-core/cli`、`@relay-core/mcp` + 7 平台二进制包）+ 内嵌 Web UI | **不在任何规划文档范围内**；webui 未消费 `flow-event` |

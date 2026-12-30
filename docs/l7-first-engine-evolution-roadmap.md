@@ -1404,9 +1404,9 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
   旧 hyper-rustls 连接器 **38,869 req/s / P99 1.19ms / RSS 60MB**；
   新 `TlsTransport` **39,480 与 39,754 req/s / P99 1.03 与 0.95ms / RSS 60MB**（无回退）。
   TLS MITM 路径的正式 release 基准已于 2026-12-30 补齐（见上方 `baseline_tls_v0.18.0`）。
-- **实测测试计数（2026-12-30，`v0.18.0` + Wave 1/2）**：
-  `cargo test --workspace` 为 **1,090 passed / 0 failed / 0 ignored**（61 个测试套件；Linux CI 上另有 5 个 `linux_tproxy` cmsg 解析用例），
-  Web UI 侧 `vitest run` 为 **124 passed / 0 failed**（18 个测试文件；另有浏览器截图靶场 `scripts/ui-fixtures.sh` 验证）；
+- **实测测试计数（2026-12-30，`v0.18.0` + Wave 1–3）**：
+  `cargo test --workspace` 为 **1,100 passed / 0 failed / 0 ignored**（61 个测试套件；Linux CI 上另有 5 个 `linux_tproxy` cmsg 解析用例），
+  Web UI 侧 `vitest run` 为 **126 passed / 0 failed**（19 个测试文件；含 `openapi.generated.test.ts` 与浏览器截图靶场 `scripts/ui-fixtures.sh` 验证）；
   `relay-core-lib/tests/` 含 `wire_matrix.rs`、`reverse_proxy_test.rs`（7 个，含 HTTPS 入站 TLS）、`upstream_tls_policy_test.rs`（8 个，含 mTLS `WebPkiClientVerifier`）、`tls_policy_test.rs`、`flow_relationships.rs`、`sse_stream_test.rs`、`ws_extensions_test.rs`、`request_trailers_test.rs`、`h2_reset_test.rs`、`tls_leaf_test.rs` 等 socket 级 E2E，**0 个 `#[ignore]`**。
   数字只在下一次实测时更新——**不要用估算值替换它**。
 - **「不存在字节级断言」已不成立**：`wire_matrix.rs` 现在录制并断言上游 socket 实际收到的
@@ -1544,7 +1544,7 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
 
 | 能力 | 已实测 | 未验证 / 边界 |
 |---|---|---|
-| HTTP/1.x、H2（含 h2c 双向）、WS、SSE、gRPC framing、Reverse HTTP/HTTPS、双向 Content-Encoding | macOS 本机 + Linux CI 套件（1,090 Rust + 124 WebUI） | Windows CI 仅构建不运行测试 |
+| HTTP/1.x、H2（含 h2c 双向）、WS、SSE、gRPC framing、Reverse HTTP/HTTPS、双向 Content-Encoding、`relay-core-tauri` 全命令对齐与 OpenAPI 3.1 TS 契约 | macOS 本机 + Linux CI 套件（1,100 Rust + 126 WebUI + `gen-openapi-types.mjs --check`） | Windows CI 仅构建不运行测试 |
 | TLS 策略（passthrough/drop、验证模式、按 host mTLS、SNI/ALPN、证书链、timing、opt-in SSLKEYLOGFILE） | 线路用例 + trust matrix + HTTPS 父代理 + wildcard/IDN + `WebPkiClientVerifier` mTLS E2E + key log E2E | 按**客户端**的 TLS 决策与 JA3/JA4 未做 |
 | 透明捕获 | Linux `REDIRECT` + `SO_ORIGINAL_DST` 手工跑通（101） | TPROXY / PF / WinDivert 内核级用例；三平台无端到端 |
 | 规则 trace & 临时规则事务 | store/HTTP/MCP/CLI/WebUI + 未匹配/干跑 diff/TTL 自动回滚用例 | `RuleTraceStore` 不持久化；daemon 重启即清空 |
