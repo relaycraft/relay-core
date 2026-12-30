@@ -286,8 +286,25 @@ now_ms() {
 # Build the fast Rust upstream once. The Python echo server saturates near 2.7k req/s, so any
 # throughput number measured against it described the upstream rather than the proxy.
 UPSTREAM_BIN="$SCRIPT_DIR/.bin/rust_echo_server"
+TLS_UPSTREAM_BIN="$TARGET_DIR/release/examples/bench_tls_echo"
+TLS_ECHO_CA="$SCRIPT_DIR/.tls/echo-ca.pem"
+TLS_ECHO_CA_KEY="$SCRIPT_DIR/.tls/echo-ca-key.pem"
+TLS_ECHO_CERT="$SCRIPT_DIR/.tls/echo-cert.pem"
+TLS_ECHO_KEY="$SCRIPT_DIR/.tls/echo-key.pem"
 build_upstream() {
   if [[ "$UPSTREAM" == "python" ]]; then
+    return 0
+  fi
+  if [[ "$TLS_MODE" -eq 1 ]]; then
+    if [[ -x "$TLS_UPSTREAM_BIN" && "$TLS_UPSTREAM_BIN" -nt "$REPO_ROOT/relay-core-lib/examples/bench_tls_echo.rs" ]]; then
+      return 0
+    fi
+    info "Building Rust TLS upstream (bench_tls_echo)..."
+    if ! (cd "$REPO_ROOT" && cargo build --release --package relay-core-lib --example bench_tls_echo --quiet 2>/tmp/relay_bench_upstream_build.log); then
+      info "Rust TLS upstream build failed; falling back to Python (~2.7k req/s ceiling)"
+      UPSTREAM="python"
+      return 0
+    fi
     return 0
   fi
   if [[ -x "$UPSTREAM_BIN" && "$UPSTREAM_BIN" -nt "$SCRIPT_DIR/rust_echo_server.rs" ]]; then
@@ -309,21 +326,48 @@ build_upstream() {
 }
 
 start_target() {
-  # TLS mode still uses the Python server: the Rust upstream speaks plaintext only.
   if [[ "$TLS_MODE" -eq 1 ]]; then
-    local tls_cert="$SCRIPT_DIR/.tls/echo-cert.pem"
-    local tls_key="$SCRIPT_DIR/.tls/echo-key.pem"
-    if [[ ! -f "$tls_cert" ]]; then
-      info "Generating self-signed TLS cert for echo server..."
+    mkdir -p "$SCRIPT_DIR/.tls"
+    local need_cert=0
+    if [[ ! -f "$TLS_ECHO_CA" || ! -f "$TLS_ECHO_CERT" || ! -f "$TLS_ECHO_KEY" ]]; then
+      need_cert=1
+    elif ! openssl x509 -in "$TLS_ECHO_CERT" -noout -text 2>/dev/null | grep -q "IP Address:127.0.0.1"; then
+      need_cert=1
+    elif ! openssl verify -CAfile "$TLS_ECHO_CA" "$TLS_ECHO_CERT" >/dev/null 2>&1; then
+      need_cert=1
+    fi
+    if [[ "$need_cert" -eq 1 ]]; then
+      info "Generating benchmark TLS CA + leaf cert (SAN: IP:127.0.0.1, DNS:localhost) for echo server..."
+      local csr="$SCRIPT_DIR/.tls/echo.csr"
+      local ext="$SCRIPT_DIR/.tls/echo-leaf.ext"
       openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-        -keyout "$tls_key" -out "$tls_cert" -days 365 -nodes \
+        -keyout "$TLS_ECHO_CA_KEY" -out "$TLS_ECHO_CA" -days 365 -nodes \
+        -subj "/CN=RelayCore Bench Upstream CA" \
+        -addext "basicConstraints=critical,CA:TRUE" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+      openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+        -keyout "$TLS_ECHO_KEY" -out "$csr" -nodes \
         -subj "/CN=localhost" 2>/dev/null
+      cat >"$ext" <<'EXT'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=serverAuth
+subjectAltName=IP:127.0.0.1,DNS:localhost
+EXT
+      openssl x509 -req -in "$csr" -CA "$TLS_ECHO_CA" -CAkey "$TLS_ECHO_CA_KEY" \
+        -CAcreateserial -out "$TLS_ECHO_CERT" -days 365 -extfile "$ext" 2>/dev/null
+      rm -f "$csr" "$ext" "$SCRIPT_DIR/.tls/echo-ca.srl"
     fi
-    if [[ "$UPSTREAM" == "rust" ]]; then
-      info "TLS mode requires the Python upstream; throughput will reflect the upstream ceiling"
+    if [[ "$UPSTREAM" == "rust" && -x "$TLS_UPSTREAM_BIN" ]]; then
+      PORT="$TARGET_PORT" TLS_CERT="$TLS_ECHO_CERT" TLS_KEY="$TLS_ECHO_KEY" \
+        "$TLS_UPSTREAM_BIN" >/tmp/relay_bench_target.log 2>&1 &
+    else
+      if [[ "$UPSTREAM" == "rust" ]]; then
+        info "Rust TLS upstream unavailable; falling back to Python (~2.7k req/s ceiling)"
+      fi
+      PORT="$TARGET_PORT" TLS_PORT="$TARGET_PORT" TLS_CERT="$TLS_ECHO_CERT" TLS_KEY="$TLS_ECHO_KEY" \
+        python3 "$SCRIPT_DIR/echo_server.py" >/tmp/relay_bench_target.log 2>&1 &
     fi
-    PORT="$TARGET_PORT" TLS_PORT="$TARGET_PORT" TLS_CERT="$tls_cert" TLS_KEY="$tls_key" \
-      python3 "$SCRIPT_DIR/echo_server.py" >/tmp/relay_bench_target.log 2>&1 &
   elif [[ "$UPSTREAM" == "rust" && -x "$UPSTREAM_BIN" ]]; then
     PORT="$TARGET_PORT" "$UPSTREAM_BIN" >/tmp/relay_bench_target.log 2>&1 &
   else
@@ -363,11 +407,16 @@ require_port_free() {
 }
 
 start_proxy() {
+  local extra_args=()
+  if [[ "$TLS_MODE" -eq 1 ]]; then
+    extra_args+=(--upstream-ca "$TLS_ECHO_CA")
+  fi
   "$PROXY_BIN" run \
     --listen "127.0.0.1:$PROXY_PORT" \
     --api-port "$API_PORT" \
     --ca-cert "$CA_CERT" \
     --ca-key "$CA_KEY" \
+    "${extra_args[@]}" \
     >/tmp/relay_bench_proxy.log 2>&1 &
   PROXY_PID=$!
 
@@ -840,6 +889,10 @@ run_release_mode() {
   start_target
   wait_target_ready || return 1
 
+  local probe_scheme="http"
+  [[ "$TLS_MODE" -eq 1 ]] && probe_scheme="https"
+  local probe_url="${probe_scheme}://127.0.0.1:$TARGET_PORT/payload/1"
+
   # ── Phase 1: Cold start + idle RSS (N rounds, fresh proxy each time) ──
   echo "### Phase 1/3: Cold start + Idle RSS (${RUNS} rounds)"
   echo ""
@@ -850,7 +903,7 @@ run_release_mode() {
     stop_proxy
     return 1
   fi
-  poll_proxy_ready "http://127.0.0.1:$TARGET_PORT/payload/1" > /dev/null
+  poll_proxy_ready "$probe_url" > /dev/null
   stop_proxy
   sleep 0.3
 
@@ -861,7 +914,7 @@ run_release_mode() {
       stop_proxy
       return 1
     fi
-    ready="$(poll_proxy_ready "http://127.0.0.1:$TARGET_PORT/payload/1")"
+    ready="$(poll_proxy_ready "$probe_url")"
     end_ms=$(now_ms)
     cs=$((end_ms - start_ms))
     if ! require_proxy_alive; then
@@ -912,7 +965,7 @@ run_release_mode() {
     stop_proxy
     return 1
   fi
-  ready=$(poll_proxy_ready "http://127.0.0.1:$TARGET_PORT/payload/1")
+  ready=$(poll_proxy_ready "$probe_url")
   if [[ "$ready" -ne 1 ]]; then
     fail "Proxy not ready for load testing"
     return 1
@@ -1072,15 +1125,24 @@ EOF
 
   # ── Reports ───────────────────────────────────────────────────────────
   local report_prefix="release_v${CRATE_VER}_${TIMESTAMP}"
+  local mode_desc="release (${WARMUP_RUNS} warmup + ${RUNS} measurement rounds, ${DURATION}s each)"
+  local repro_tls_flag=""
+  local tls_json_bool="false"
+  if [[ "$TLS_MODE" -eq 1 ]]; then
+    report_prefix="release_tls_v${CRATE_VER}_${TIMESTAMP}"
+    mode_desc="release TLS MITM (${WARMUP_RUNS} warmup + ${RUNS} measurement rounds, ${DURATION}s each)"
+    repro_tls_flag=" --tls"
+    tls_json_bool="true"
+  fi
   local OUT_MD="$RESULTS_DIR/${report_prefix}.md"
   local OUT_JSON="$RESULTS_DIR/${report_prefix}.json"
 
   cat >"$OUT_MD" <<REPORT
-## RelayCore v${CRATE_VER} — Release Performance Report
+## RelayCore v${CRATE_VER} — Release Performance Report$([[ "$TLS_MODE" -eq 1 ]] && echo " (TLS MITM)")
 
 - **Date**: ${DATE_UTC}
 - **Commit**: \`${COMMIT}\`
-- **Mode**: release (${WARMUP_RUNS} warmup + ${RUNS} measurement rounds, ${DURATION}s each)
+- **Mode**: ${mode_desc}
 
 ### Environment
 
@@ -1091,6 +1153,7 @@ EOF
 | RAM | ${RAM_GB} GB |
 | Rust | ${RUSTC_VER} |
 | Load tool | ${TOOL_VER} |
+| Upstream | ${UPSTREAM}$([[ "$TLS_MODE" -eq 1 ]] && echo " (TLS, verified via --upstream-ca)") |
 | Connections | ${CONNECTIONS} |
 | Memory metric | ${MEMORY_METRIC}${MEMORY_METRIC_NOTE} |
 
@@ -1121,7 +1184,7 @@ EOF
 
 \`\`\`bash
 git checkout ${COMMIT}
-./benchmarks/bench_minimal.sh release --runs ${RUNS} --warmup-runs ${WARMUP_RUNS} --duration ${DURATION}
+./benchmarks/bench_minimal.sh release${repro_tls_flag} --runs ${RUNS} --warmup-runs ${WARMUP_RUNS} --duration ${DURATION}
 \`\`\`
 
 ### Methodology Notes
@@ -1137,6 +1200,7 @@ REPORT
   cat >"$OUT_JSON" <<JSON
 {
   "report_type": "release",
+  "tls_mitm": ${tls_json_bool},
   "version": "${CRATE_VER}",
   "commit": "${COMMIT}",
   "timestamp": "${DATE_UTC}",
@@ -1246,7 +1310,9 @@ run_ramp_mode() {
   info "Starting proxy..."
   start_proxy || return 1
   require_proxy_alive || return 1
-  ready=$(poll_proxy_ready "http://127.0.0.1:$TARGET_PORT/payload/1")
+  local ramp_scheme="http"
+  [[ "$TLS_MODE" -eq 1 ]] && ramp_scheme="https"
+  ready=$(poll_proxy_ready "${ramp_scheme}://127.0.0.1:$TARGET_PORT/payload/1")
   if [[ "$ready" -ne 1 ]]; then
     fail "Proxy not ready (no successful proxied response)"
     return 1
@@ -1359,7 +1425,7 @@ wait_target_ready || exit 1
 echo "### Benchmark 1/3: Cold start time"
 START_MS=$(now_ms)
 start_proxy || exit 1
-READY=$(poll_proxy_ready "http://127.0.0.1:$TARGET_PORT/payload/1")
+READY=$(poll_proxy_ready "${TLS_SCHEME}://127.0.0.1:$TARGET_PORT/payload/1")
 END_MS=$(now_ms)
 STARTUP_MS=$((END_MS - START_MS))
 

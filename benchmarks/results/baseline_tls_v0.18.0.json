@@ -1,0 +1,40 @@
+{
+  "report_type": "release",
+  "tls_mitm": true,
+  "version": "0.18.0",
+  "commit": "7ec815e",
+  "timestamp": "2026-12-30T15:59:52Z",
+  "environment": {
+    "os": "macOS 27.2.1",
+    "cpu": "Apple M4 Max",
+    "cpu_cores": 16,
+    "ram_gb": 64,
+    "rustc": "1.99.0",
+    "load_tool": "oha 1.17.0",
+    "memory_metric": "rss"
+  },
+  "methodology": {
+    "warmup_rounds": 3,
+    "measurement_rounds": 5,
+    "duration_per_round_s": 30,
+    "connections": 25
+  },
+  "results": {
+    "cold_start_ms": {"mean": 80.2, "stddev": 2.68, "min": 76.0, "max": 83.0, "values": [82.0, 76.0, 80.0, 80.0, 83.0], "n": 5},
+    "idle_rss_mb": {"mean": 7.0, "stddev": 0.0, "min": 7.0, "max": 7.0, "values": [7.0, 7.0, 7.0, 7.0, 7.0], "n": 5},
+    "api_flows_query_ms": 0.61,
+    "api_flow_detail_ms": 0,
+    "api_sse_first_event_ms": 0
+  },
+  "load_errors": "aborted due to deadline x24; aborted due to deadline x22; aborted due to deadline x25; aborted due to deadline x23; aborted due to deadline x24; ",
+  "scenarios": [{"id":"S1","payload_kb":1,"throughput":{"mean": 45598.6, "stddev": 1143.68, "min": 44153.0, "max": 46886.0, "values": [46886.0, 46251.0, 44667.0, 44153.0, 46036.0]},"latency_p99":{"mean": 0.75, "stddev": 0.05, "min": 0.7, "max": 0.82, "values": [0.71, 0.76, 0.78, 0.82, 0.7]}}],
+  "dod": {
+    "cold_start": "PASS",
+    "idle_rss": "PASS",
+    "throughput_s1": "PASS",
+    "latency_p99_s1": "PASS",
+    "success_rate_s1": "PASS",
+    "api_flow_detail": "SKIP",
+    "api_sse": "WARN"
+  }
+}

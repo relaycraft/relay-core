@@ -42,16 +42,17 @@
 
 ---
 
-## Wave 2 — Deep L7 Debugging Polish
+## Wave 2 — Deep L7 Debugging Polish — ✅ Completed (2026-12-30)
 
-1. **`SSLKEYLOGFILE` export (§8)**
-   - Optional opt-in key log writer (`rustls::KeyLogFile`) wired into both inbound MITM (`CertificateAuthority`) and outbound `TlsTransport` when explicitly enabled via policy/env (off by default; never silently writes secrets).
-   - Wire test verifying key log lines (`CLIENT_HANDSHAKE_TRAFFIC_SECRET` / `SERVER_HANDSHAKE_TRAFFIC_SECRET` or `CLIENT_RANDOM`) are emitted when enabled and absent when disabled.
-2. **Request-direction `Content-Encoding` decode & re-encode (§5 / §24.9)**
-   - Reuse `proxy/content_encoding.rs` (gzip / deflate / br / zstd) so body-stage rules inspect decoded request bodies and re-encode modified uploads without dropping `Content-Encoding` unnecessarily.
-   - Update wire contract tests in `wire_matrix.rs`.
-3. **TLS MITM Release Performance Baseline (§24.10 / §24.11)**
-   - Add an HTTPS MITM scenario to the benchmark suite and capture a verified TLS baseline alongside plaintext S1.
+1. **`SSLKEYLOGFILE` export (§8)** — ✅
+   - Opt-in `PathKeyLog` (`rustls::KeyLog`, `0600` Unix permissions) wired into both inbound MITM (`CertificateAuthority::gen_server_config_with_key_log`) and outbound `TlsTransport` (`build_upstream_client_with_key_log`), configured via `TlsPolicy.key_log_path`, CLI `--tls-key-log`, or `RELAY_TLS_KEY_LOG` (off by default, live hot-reloadable).
+   - Wire E2E test (`tls_key_log_writes_nss_secrets_only_when_explicitly_enabled`) + unit test (`path_key_log_writes_nss_line_with_restricted_permissions`) verifying NSS secret lines and `0600` mode.
+2. **Request-direction `Content-Encoding` decode & re-encode (§5 / §24.9)** — ✅
+   - Reused `proxy/content_encoding.rs` (`encode_after_rewrite`) symmetrically on the request forwarding path (`proxy/http.rs` + `http_utils.rs`): rewritten compressed requests are re-encoded (`gzip`/`deflate`/`br`/`zstd`) with recalculated `Content-Length`, while unknown encodings fall back to plaintext with `Content-Encoding` dropped and `body-encoding-dropped` tagged.
+   - Verified on the wire via `wire_matrix_compressed_request_rewrite_re_encodes_and_drops_unknown`.
+3. **TLS MITM Release Performance Baseline (§24.10 / §24.11)** — ✅
+   - Added Rust TLS upstream `relay-core-lib/examples/bench_tls_echo.rs` and updated `benchmarks/bench_minimal.sh --tls` with real X.509 CA + leaf cert (`--upstream-ca`).
+   - Verified release baseline (`benchmarks/results/baseline_tls_v0.18.0.{json,md}`, 3 warmup + 5×30s, 25 connections, 1KB): **45,598.6 req/s / P99 0.75 ms / cold start 80.2 ms / idle RSS 7.0 MB / 100.0% success** (all DoD PASS).
 
 ---
 

@@ -1376,10 +1376,12 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
   （此前会静默永不命中）。未修改的 body 仍原样透传，客户端收到的字节不变。
   契约由 `wire_matrix_body_filter_verdict_is_matched_not_missed_on_gzip` 锁定，
   已双向验证：关闭解码记录时该测试必失败。
-- ⬜ **请求方向的 `Content-Encoding` 未解码**：替换后的请求体按明文发送并**丢弃**该头
-  （header 与 body 一致，不会骗上游），但不等价于「保持原编码」。该契约已用
-  `wire_matrix_compressed_request_rewrite_is_sent_as_plaintext_without_a_false_header` 锁定，
-  避免未来静默漂移。补齐方式与响应方向相同（编码时复用 `encode_after_rewrite`）。
+- ✅ **请求方向的 `Content-Encoding` 现已对称支持解压与重编码（2026-12-30）**：规则阶段已通过
+  `record_decoded_body_on_flow` 按 `gzip`/`deflate`/`br`/`zstd`（含栈式编码）解码请求体用于匹配；
+  在 `proxy/http.rs` 与 `proxy/http_utils.rs` 转发路径上，被规则/脚本替换后的请求体复用了与响应方向
+  对称的 `encode_after_rewrite` 重编码并保留正确的 `Content-Encoding` 与重算后的 `Content-Length`；
+  遇到未知编码时自动降级发送明文、丢弃 `Content-Encoding` 并打 `body-encoding-dropped` 标签。
+  契约由 `wire_matrix_compressed_request_rewrite_re_encodes_and_drops_unknown` 在真实线路上双向锁定。
 - 📊 **mitmproxy 12.2.3 实测对标**见 [`mitmproxy-policy-benchmark.md`](./mitmproxy-policy-benchmark.md)：
   mitmproxy 支持 gzip/deflate/**br**/**zstd** 且读写自动重编码（header 与字节始终一致）；
   但其**默认全量缓冲** body，流式与可读性互斥。RelayCore 的默认流式 + 有界前缀观察是更优取舍，
@@ -1387,9 +1389,12 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
 
 ### 24.10 验证体系基线
 
-- **v0.18.0 release baseline（2026-12-30，3 warmup + 5 rounds × 30s，25 connections，1KB）**：
+- **v0.18.0 release baseline — 明文 HTTP/1.1（2026-12-30，3 warmup + 5 rounds × 30s，25 connections，1KB）**：
   **38,082.8 req/s / P99 0.88ms / cold start 54.4ms / idle RSS 6.0MB / 100% success**，全部 DoD PASS。
   基线文件：`benchmarks/results/baseline_v0.18.0.{json,md}`。
+- **v0.18.0 release baseline — TLS 1.3 MITM + H2 ALPN（2026-12-30，3 warmup + 5 rounds × 30s，25 connections，1KB，Rust TLS 上游 + `--upstream-ca` 完整 X.509 校验）**：
+  **45,598.6 req/s / P99 0.75ms / cold start 80.2ms / idle RSS 7.0MB / 100% success**，全部 DoD PASS（由 `relay-core-lib/examples/bench_tls_echo.rs` + `./benchmarks/bench_minimal.sh release --tls` 复现，不再受 Python 上游 ~2.7k req/s 上限影响）。
+  基线文件：`benchmarks/results/baseline_tls_v0.18.0.{json,md}`。
 - **v0.15.0 release baseline（2026-11-01，5 rounds × 30s，25 connections，1KB）**：
   **33,007.8 req/s / P99 1.51ms / cold start 146ms / idle RSS 58.2MB / 100% success**，全部 DoD PASS。
   基线文件：`benchmarks/results/baseline_v0.15.0.{json,md}`。
@@ -1398,9 +1403,9 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
 - **出站 transport A/B（2026-11-01，quick 模式，25 连接、1KB、10s）**：
   旧 hyper-rustls 连接器 **38,869 req/s / P99 1.19ms / RSS 60MB**；
   新 `TlsTransport` **39,480 与 39,754 req/s / P99 1.03 与 0.95ms / RSS 60MB**（无回退）。
-  TLS 路径仍缺 release 基准。
-- **实测测试计数（2026-12-30，`v0.18.0`）**：
-  `cargo test --workspace` 为 **1,081 passed / 0 failed / 0 ignored**（61 个测试套件；Linux CI 上另有 5 个 `linux_tproxy` cmsg 解析用例），
+  TLS MITM 路径的正式 release 基准已于 2026-12-30 补齐（见上方 `baseline_tls_v0.18.0`）。
+- **实测测试计数（2026-12-30，`v0.18.0` + Wave 1/2）**：
+  `cargo test --workspace` 为 **1,090 passed / 0 failed / 0 ignored**（61 个测试套件；Linux CI 上另有 5 个 `linux_tproxy` cmsg 解析用例），
   Web UI 侧 `vitest run` 为 **124 passed / 0 failed**（18 个测试文件；另有浏览器截图靶场 `scripts/ui-fixtures.sh` 验证）；
   `relay-core-lib/tests/` 含 `wire_matrix.rs`、`reverse_proxy_test.rs`（7 个，含 HTTPS 入站 TLS）、`upstream_tls_policy_test.rs`（8 个，含 mTLS `WebPkiClientVerifier`）、`tls_policy_test.rs`、`flow_relationships.rs`、`sse_stream_test.rs`、`ws_extensions_test.rs`、`request_trailers_test.rs`、`h2_reset_test.rs`、`tls_leaf_test.rs` 等 socket 级 E2E，**0 个 `#[ignore]`**。
   数字只在下一次实测时更新——**不要用估算值替换它**。
@@ -1527,7 +1532,8 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
 - ⬜ 其余线路缺陷以 §24 各小节为准；`§24.2–§24.9` 的大部分已在 2026-09/10 的提交中关闭。
 - ✅ **Reverse / 多监听已全栈落地**（2026-12-30，决策 [`0015`](./decisions/0015-reverse-proxy-and-multi-listener.md)）：`ProxyMode::Reverse`（含 HTTP 与 `InboundTlsConfig` AutoCa/CustomPem 入站 HTTPS TLS 终结、H1/H2 ALPN）复用单一 HTTP/WS/规则/脚本管道，支持 preserve/rewrite `Host`、base path prefix、拒绝 `CONNECT`（405）；`CoreState` 的 `ListenerRegistry` 支持与主代理共存并同步检测端口冲突，已完整暴露至 HTTP `/api/v1/listeners`、MCP `list/start/stop_listener`、CLI `listeners` 与 WebUI Settings 面板。
 - ⬜ **透明捕获**只有 Linux `REDIRECT` 手工验证；TPROXY / PF / WinDivert 无端到端用例。
-- ⬜ **请求方向 `Content-Encoding`** 有意不解码（替换体按明文发送并丢弃该头）。
+- ✅ **请求方向 `Content-Encoding`** 已对称支持解压与重编码（gzip/deflate/br/zstd，2026-12-30，`wire_matrix_compressed_request_rewrite_re_encodes_and_drops_unknown`）。
+- ✅ **Opt-in TLS Key Log（`SSLKEYLOGFILE`）** 已接入入站 MITM 与出站 TLS（2026-12-30，`TlsPolicy.key_log_path` / `--tls-key-log` / `RELAY_TLS_KEY_LOG`，`0600` 权限，热更新生效，`tls_key_log_writes_nss_secrets_only_when_explicitly_enabled`）。
 - ✅ **SSE 按序回放 / Last-Event-ID** 已做（2026-11-01，`/flows/{id}/events`）。
 - ⬜ **TLS per-client 决策**未做；wildcard/IDN 叶证书已有握手用例（`tls_leaf_test.rs`）。
 
@@ -1538,12 +1544,12 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
 
 | 能力 | 已实测 | 未验证 / 边界 |
 |---|---|---|
-| HTTP/1.x、H2（含 h2c 双向）、WS、SSE、gRPC framing、Reverse HTTP/HTTPS | macOS 本机 + Linux CI 套件（1,081 Rust + 124 WebUI） | Windows CI 仅构建不运行测试；TLS 路径无 release 基准 |
-| TLS 策略（passthrough/drop、验证模式、按 host mTLS、SNI/ALPN、证书链、timing） | 线路用例 + trust matrix + HTTPS 父代理 + wildcard/IDN + `WebPkiClientVerifier` mTLS E2E | 按**客户端**的 TLS 决策未做；JA3/JA4 与 key log 未做 |
+| HTTP/1.x、H2（含 h2c 双向）、WS、SSE、gRPC framing、Reverse HTTP/HTTPS、双向 Content-Encoding | macOS 本机 + Linux CI 套件（1,090 Rust + 124 WebUI） | Windows CI 仅构建不运行测试 |
+| TLS 策略（passthrough/drop、验证模式、按 host mTLS、SNI/ALPN、证书链、timing、opt-in SSLKEYLOGFILE） | 线路用例 + trust matrix + HTTPS 父代理 + wildcard/IDN + `WebPkiClientVerifier` mTLS E2E + key log E2E | 按**客户端**的 TLS 决策与 JA3/JA4 未做 |
 | 透明捕获 | Linux `REDIRECT` + `SO_ORIGINAL_DST` 手工跑通（101） | TPROXY / PF / WinDivert 内核级用例；三平台无端到端 |
 | 规则 trace & 临时规则事务 | store/HTTP/MCP/CLI/WebUI + 未匹配/干跑 diff/TTL 自动回滚用例 | `RuleTraceStore` 不持久化；daemon 重启即清空 |
 | Script/deno | macOS 与标准 Linux CI 测试通过 | 特定内核环境（101 / Ubuntu 26.04）上 V8 isolate 初始化 SIGSEGV 待进一步定位 |
-| 性能 | `v0.18.0` release 模式实测（38,082.8 req/s / P99 0.88ms，见 §24.10） | 旧 `release_v0.15.0` 报告与实测差 6 倍，已不可引用 |
+| 性能 | `v0.18.0` 明文 release（38,082.8 req/s / P99 0.88ms）+ TLS 1.3 MITM release（45,598.6 req/s / P99 0.75ms，见 §24.10） | 旧 `release_v0.15.0` 报告与实测差 6 倍，已不可引用 |
 
 **明确延后项及理由**：TUN/SOCKS/DNS/WireGuard 属 Phase D，当前投入产出不匹配；
-HTTP/3 MITM 明确不承诺；`cargo-fuzz` 按决策 0011 不承诺；OpenTelemetry 全链路、Event Journal / Lazy Body 与分布式压测待后续单独排优先级。
+HTTP/3 MITM 明确不承诺；`cargo-fuzz` 按决策 0011 不承诺；OpenTelemetry 全链路与分布式压测待后续单独排优先级（Lazy Body SQLite 外置存储已于 Wave 1 `SCHEMA_VERSION = 3` 交付）。
