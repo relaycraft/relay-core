@@ -890,3 +890,194 @@ async fn test_migration_backfills_tunnels_from_the_stored_summary() {
     );
     assert_eq!(rows[0].id, "tunnel-old");
 }
+
+// ── Lazy Body storage (SCHEMA_VERSION = 3) ─────────────────────────────────────────
+
+#[tokio::test]
+async fn test_lazy_body_externalizes_large_bodies_and_hydrates_on_load() {
+    let store = Store::connect(&sqlite_url()).await.expect("connect");
+    store.init().await.expect("init");
+    assert_eq!(
+        store.schema_version().await.unwrap(),
+        relay_core_storage::store::SCHEMA_VERSION
+    );
+
+    let big_req = "R".repeat(relay_core_storage::store::LAZY_BODY_THRESHOLD_BYTES + 128);
+    let big_resp = "S".repeat(relay_core_storage::store::LAZY_BODY_THRESHOLD_BYTES + 512);
+    let flow = json!({
+        "id": "lazy-1",
+        "layer": {
+            "type": "Http",
+            "data": {
+                "request": {
+                    "method": "POST",
+                    "body": { "encoding": "utf-8", "content": big_req, "size": big_req.len() }
+                },
+                "response": {
+                    "status": 200,
+                    "body": { "encoding": "base64", "content": big_resp, "size": big_resp.len() }
+                }
+            }
+        }
+    });
+
+    store.upsert_flow("lazy-1", &flow).await.expect("upsert");
+    assert_eq!(
+        store.count_flow_bodies().await.unwrap(),
+        2,
+        "both request and response bodies above threshold must live in flow_bodies"
+    );
+
+    // Metadata read keeps flows row lightweight without the payload bytes.
+    let meta = store.load_flow_metadata("lazy-1").await.unwrap().unwrap();
+    assert_eq!(
+        meta["layer"]["data"]["request"]["body"]["encoding"],
+        "__lazy__"
+    );
+    assert_eq!(meta["layer"]["data"]["request"]["body"]["content"], "");
+    assert_eq!(
+        meta["layer"]["data"]["response"]["body"]["size"],
+        big_resp.len()
+    );
+
+    // Full load transparently hydrates both bodies identically to what was saved.
+    let loaded = store.load_flow("lazy-1").await.unwrap().unwrap();
+    assert_eq!(
+        loaded["layer"]["data"]["request"]["body"]["encoding"],
+        "utf-8"
+    );
+    assert_eq!(
+        loaded["layer"]["data"]["request"]["body"]["content"],
+        big_req
+    );
+    assert_eq!(
+        loaded["layer"]["data"]["response"]["body"]["encoding"],
+        "base64"
+    );
+    assert_eq!(
+        loaded["layer"]["data"]["response"]["body"]["content"],
+        big_resp
+    );
+}
+
+#[tokio::test]
+async fn test_lazy_body_cascades_on_prune_clear_and_retroactive_redaction() {
+    let store = Store::connect(&sqlite_url()).await.expect("connect");
+    store.init().await.expect("init");
+
+    let secret_body = format!(
+        "secret-token-{}",
+        "A".repeat(relay_core_storage::store::LAZY_BODY_THRESHOLD_BYTES)
+    );
+    let mk = |id: &str| {
+        json!({
+            "id": id,
+            "layer": {
+                "type": "Http",
+                "data": {
+                    "request": { "method": "GET", "body": null },
+                    "response": {
+                        "status": 200,
+                        "body": { "encoding": "utf-8", "content": secret_body, "size": secret_body.len() }
+                    }
+                }
+            }
+        })
+    };
+
+    store.upsert_flow("f-1", &mk("f-1")).await.unwrap();
+    store.upsert_flow("f-2", &mk("f-2")).await.unwrap();
+    assert_eq!(store.count_flow_bodies().await.unwrap(), 2);
+
+    // Retroactive redaction must hydrate, redact, and rewrite flow_bodies on disk!
+    let changed = store
+        .redact_existing_flows(|val| {
+            let mut next = val.clone();
+            if let Some(body) = next
+                .pointer_mut("/layer/data/response/body")
+                .and_then(|v| v.as_object_mut())
+                && let Some(c) = body.get("content").and_then(|v| v.as_str())
+                && c.contains("secret-token-")
+            {
+                let replaced = c.replace("secret-token-", "[REDACTED]-");
+                body.insert("content".to_string(), json!(replaced));
+            }
+            next
+        })
+        .await
+        .expect("redact_existing_flows");
+    assert_eq!(changed, 2);
+
+    let loaded = store.load_flow("f-1").await.unwrap().unwrap();
+    let content = loaded["layer"]["data"]["response"]["body"]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        content.starts_with("[REDACTED]-") && !content.contains("secret-token-"),
+        "externalized body must be redacted on disk"
+    );
+
+    // Prune to 1 flow -> flow_bodies must cascade to 1 row (no orphans).
+    let pruned = store
+        .prune(relay_core_storage::RetentionPolicy {
+            max_flows: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(pruned.flows, 1);
+    assert_eq!(store.count_flow_bodies().await.unwrap(), 1);
+
+    // Clear captured flows -> flow_bodies must drop to 0 rows.
+    store.clear_captured_flows().await.unwrap();
+    assert_eq!(store.count_flow_bodies().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn test_v2_database_migrates_forward_to_v3_and_preserves_inline_flows() {
+    let store = Store::connect(&sqlite_url()).await.expect("connect");
+    store.init().await.expect("init");
+
+    // Simulate a legacy v2 DB: drop flow_bodies, stamp user_version=2, insert an inline flow directly.
+    sqlx::query("DROP TABLE flow_bodies;")
+        .execute(store.pool_for_tests())
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA user_version = 2;")
+        .execute(store.pool_for_tests())
+        .await
+        .unwrap();
+
+    let legacy_inline = json!({
+        "id": "legacy-v2",
+        "layer": {
+            "type": "Http",
+            "data": {
+                "request": { "method": "GET", "body": null },
+                "response": {
+                    "status": 200,
+                    "body": { "encoding": "utf-8", "content": "X".repeat(6000), "size": 6000 }
+                }
+            }
+        }
+    });
+    sqlx::query("INSERT INTO flows (id, content, created_at) VALUES (?, ?, ?);")
+        .bind("legacy-v2")
+        .bind(&legacy_inline)
+        .bind(1_700_000_000i64)
+        .execute(store.pool_for_tests())
+        .await
+        .unwrap();
+
+    // Rolling forward migrates v2 -> v3 cleanly and legacy inline flows stay readable.
+    store.migrate().await.expect("migrate v2 -> v3");
+    assert_eq!(store.schema_version().await.unwrap(), 3);
+    let loaded = store.load_flow("legacy-v2").await.unwrap().unwrap();
+    assert_eq!(
+        loaded["layer"]["data"]["response"]["body"]["content"]
+            .as_str()
+            .unwrap()
+            .len(),
+        6000
+    );
+}

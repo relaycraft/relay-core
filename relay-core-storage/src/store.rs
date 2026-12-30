@@ -29,7 +29,125 @@ fn escape_like(value: &str) -> String {
 }
 
 /// Current on-disk schema version. Bump this and add an arm to `apply_migration` together.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
+
+/// Bodies at or above this character/byte length are externalized into `flow_bodies` so `flows`
+/// stays compact and metadata scans do not deserialize large payloads.
+pub const LAZY_BODY_THRESHOLD_BYTES: usize = 4096;
+
+/// Encoding sentinel stored in `flows.content` when the body payload lives in `flow_bodies`.
+const LAZY_BODY_ENCODING: &str = "__lazy__";
+
+struct ExtractedBody {
+    direction: &'static str,
+    encoding: String,
+    content: String,
+    size: i64,
+}
+
+fn externalize_bodies(flow_json: &Value) -> (Value, Vec<ExtractedBody>, Vec<&'static str>) {
+    let mut slim = flow_json.clone();
+    let mut extracted = Vec::new();
+    let mut cleared_dirs = Vec::new();
+
+    let is_http = slim
+        .get("layer")
+        .and_then(|l| l.get("type"))
+        .and_then(Value::as_str)
+        == Some("Http");
+    if !is_http {
+        return (slim, extracted, cleared_dirs);
+    }
+
+    if let Some(data) = slim.get_mut("layer").and_then(|l| l.get_mut("data")) {
+        for (dir, path) in [
+            ("request", &["request", "body"][..]),
+            ("response", &["response", "body"][..]),
+        ] {
+            let body_slot = data
+                .get_mut(path[0])
+                .and_then(|side| side.get_mut(path[1]))
+                .and_then(Value::as_object_mut);
+            if let Some(body) = body_slot {
+                let enc = body
+                    .get("encoding")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let content_len = body
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::len)
+                    .unwrap_or(0);
+                if enc != LAZY_BODY_ENCODING && content_len >= LAZY_BODY_THRESHOLD_BYTES {
+                    let content = body
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let size = body
+                        .get("size")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(content.len() as i64);
+                    extracted.push(ExtractedBody {
+                        direction: dir,
+                        encoding: enc,
+                        content,
+                        size,
+                    });
+                    body.insert(
+                        "encoding".to_string(),
+                        Value::String(LAZY_BODY_ENCODING.to_string()),
+                    );
+                    body.insert("content".to_string(), Value::String(String::new()));
+                } else if enc != LAZY_BODY_ENCODING {
+                    cleared_dirs.push(dir);
+                }
+            } else {
+                cleared_dirs.push(dir);
+            }
+        }
+    }
+
+    (slim, extracted, cleared_dirs)
+}
+
+fn has_lazy_body(flow_json: &Value) -> bool {
+    let Some(data) = flow_json.get("layer").and_then(|l| l.get("data")) else {
+        return false;
+    };
+    let req_lazy = data
+        .get("request")
+        .and_then(|r| r.get("body"))
+        .and_then(|b| b.get("encoding"))
+        .and_then(Value::as_str)
+        == Some(LAZY_BODY_ENCODING);
+    let resp_lazy = data
+        .get("response")
+        .and_then(|r| r.get("body"))
+        .and_then(|b| b.get("encoding"))
+        .and_then(Value::as_str)
+        == Some(LAZY_BODY_ENCODING);
+    req_lazy || resp_lazy
+}
+
+fn hydrate_bodies_in_place(flow_json: &mut Value, rows: &[(String, String, String, i64)]) {
+    let Some(data) = flow_json.get_mut("layer").and_then(|l| l.get_mut("data")) else {
+        return;
+    };
+    for (dir, encoding, content, size) in rows {
+        if let Some(body) = data
+            .get_mut(dir.as_str())
+            .and_then(|side| side.get_mut("body"))
+            .and_then(Value::as_object_mut)
+            && body.get("encoding").and_then(Value::as_str) == Some(LAZY_BODY_ENCODING)
+        {
+            body.insert("encoding".to_string(), Value::String(encoding.clone()));
+            body.insert("content".to_string(), Value::String(content.clone()));
+            body.insert("size".to_string(), Value::from(*size));
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Store {
@@ -240,15 +358,23 @@ impl Store {
                 break;
             }
 
-            for (id, content) in rows {
-                let redacted = redact(&content);
-                if redacted != content {
+            for (id, stored) in rows {
+                let mut hydrated = stored.clone();
+                if has_lazy_body(&hydrated) {
+                    self.hydrate_flow_value(&id, &mut hydrated).await?;
+                }
+                let redacted = redact(&hydrated);
+                if redacted != hydrated {
+                    let (slim, extracted, cleared_dirs) = externalize_bodies(&redacted);
+                    let mut tx = self.pool.begin().await?;
                     // `upsert_flow` would restamp `created_at`, which is the row's history; keep it.
                     sqlx::query("UPDATE flows SET content = ? WHERE id = ?;")
-                        .bind(&redacted)
+                        .bind(&slim)
                         .bind(&id)
-                        .execute(&self.pool)
+                        .execute(&mut *tx)
                         .await?;
+                    Self::sync_extracted_bodies_tx(&mut tx, &id, &extracted, &cleared_dirs).await?;
+                    tx.commit().await?;
                     changed += 1;
                 }
             }
@@ -361,6 +487,12 @@ impl Store {
             counts.audit_events += deleted.rows_affected();
         }
 
+        if counts.flows > 0 {
+            sqlx::query("DELETE FROM flow_bodies WHERE flow_id NOT IN (SELECT id FROM flows);")
+                .execute(&self.pool)
+                .await?;
+        }
+
         if counts.total() > 0 {
             // Drop the deleted pages out of the WAL. The main file keeps free pages and
             // reuses them; a full rewrite is reserved for an explicit clear.
@@ -379,6 +511,9 @@ impl Store {
             .execute(&self.pool)
             .await?
             .rows_affected();
+        let _ = sqlx::query("DELETE FROM flow_bodies;")
+            .execute(&self.pool)
+            .await?;
         let flow_summaries = sqlx::query("DELETE FROM flow_summaries;")
             .execute(&self.pool)
             .await?
@@ -401,6 +536,14 @@ impl Store {
     /// Number of stored flows, for retention reporting and tests.
     pub async fn count_flows(&self) -> Result<i64> {
         let row: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM flows;")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(row.0)
+    }
+
+    /// Number of externalized body rows stored in `flow_bodies`.
+    pub async fn count_flow_bodies(&self) -> Result<i64> {
+        let row: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM flow_bodies;")
             .fetch_one(&self.pool)
             .await?;
         Ok(row.0)
@@ -459,6 +602,23 @@ impl Store {
                      WHERE EXISTS (
                         SELECT 1 FROM json_each(json_extract(content, '$.tags')) WHERE value = 'connect'
                      );",
+                )
+                .execute(&self.pool)
+                .await?;
+                Ok(())
+            }
+            // 3: Lazy Body table (`flow_bodies`) so large request/response bodies live outside the
+            // main `flows` JSON row and are hydrated on demand. Legacy inline rows remain valid.
+            3 => {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS flow_bodies (
+                        flow_id TEXT NOT NULL,
+                        direction TEXT NOT NULL,
+                        encoding TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        size INTEGER NOT NULL,
+                        PRIMARY KEY (flow_id, direction)
+                    );",
                 )
                 .execute(&self.pool)
                 .await?;
@@ -532,19 +692,67 @@ impl Store {
         Ok(())
     }
 
+    async fn sync_extracted_bodies_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        flow_id: &str,
+        extracted: &[ExtractedBody],
+        cleared_dirs: &[&'static str],
+    ) -> Result<()> {
+        for body in extracted {
+            sqlx::query(
+                "INSERT INTO flow_bodies (flow_id, direction, encoding, content, size)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(flow_id, direction) DO UPDATE SET
+                    encoding = excluded.encoding,
+                    content = excluded.content,
+                    size = excluded.size",
+            )
+            .bind(flow_id)
+            .bind(body.direction)
+            .bind(&body.encoding)
+            .bind(&body.content)
+            .bind(body.size)
+            .execute(&mut **tx)
+            .await?;
+        }
+        for dir in cleared_dirs {
+            sqlx::query("DELETE FROM flow_bodies WHERE flow_id = ? AND direction = ?;")
+                .bind(flow_id)
+                .bind(*dir)
+                .execute(&mut **tx)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn hydrate_flow_value(&self, id: &str, flow_json: &mut Value) -> Result<()> {
+        let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT direction, encoding, content, size FROM flow_bodies WHERE flow_id = ?;",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        hydrate_bodies_in_place(flow_json, &rows);
+        Ok(())
+    }
+
     // Optional sampling
     pub async fn save_flow(&self, id: &str, content: &Value) -> Result<()> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
+        let (slim, extracted, cleared_dirs) = externalize_bodies(content);
 
+        let mut tx = self.pool.begin().await?;
         sqlx::query("INSERT INTO flows (id, content, created_at) VALUES (?, ?, ?)")
             .bind(id)
-            .bind(content)
+            .bind(&slim)
             .bind(now)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        Self::sync_extracted_bodies_tx(&mut tx, id, &extracted, &cleared_dirs).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -553,20 +761,36 @@ impl Store {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
+        let (slim, extracted, cleared_dirs) = externalize_bodies(content);
 
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO flows (id, content, created_at) VALUES (?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET content = excluded.content, created_at = excluded.created_at"
         )
         .bind(id)
-        .bind(content)
+        .bind(&slim)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        Self::sync_extracted_bodies_tx(&mut tx, id, &extracted, &cleared_dirs).await?;
+        tx.commit().await?;
         Ok(())
     }
 
+    /// Load a flow JSON and transparently hydrate any externalized bodies from `flow_bodies`.
     pub async fn load_flow(&self, id: &str) -> Result<Option<Value>> {
+        let Some(mut content) = self.load_flow_metadata(id).await? else {
+            return Ok(None);
+        };
+        if has_lazy_body(&content) {
+            self.hydrate_flow_value(id, &mut content).await?;
+        }
+        Ok(Some(content))
+    }
+
+    /// Load the stored flow row without hydrating externalized bodies from `flow_bodies`.
+    pub async fn load_flow_metadata(&self, id: &str) -> Result<Option<Value>> {
         let row = sqlx::query("SELECT content FROM flows WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.pool)
