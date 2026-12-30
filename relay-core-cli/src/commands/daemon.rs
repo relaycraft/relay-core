@@ -105,6 +105,8 @@ pub struct DaemonOptions {
     pub tls_passthrough: Option<String>,
     /// Comma-separated CONNECT targets refused outright.
     pub tls_drop: Option<String>,
+    /// Optional path to write NSS TLS key log lines (`SSLKEYLOGFILE` format).
+    pub tls_key_log: Option<PathBuf>,
     /// PEM bundle trusted for target certificates instead of the OS trust store.
     pub upstream_ca: Option<PathBuf>,
     /// Reason for disabling target certificate verification, if it was disabled.
@@ -158,6 +160,7 @@ impl Default for DaemonOptions {
             upstream_fail_open: false,
             tls_passthrough: None,
             tls_drop: None,
+            tls_key_log: None,
             upstream_ca: None,
             upstream_insecure: None,
             upstream_client_certs: Vec::new(),
@@ -489,10 +492,11 @@ fn apply_startup_policy(state: &Arc<CoreState>, options: &DaemonOptions) -> Resu
     // ineffective whenever the other was absent.
     let passthrough_hosts = split_csv(options.tls_passthrough.as_deref());
     let drop_hosts = split_csv(options.tls_drop.as_deref());
-    if !passthrough_hosts.is_empty() || !drop_hosts.is_empty() {
+    if !passthrough_hosts.is_empty() || !drop_hosts.is_empty() || options.tls_key_log.is_some() {
         patch.tls = Some(relay_core_api::policy::TlsPolicy {
             passthrough_hosts,
             drop_hosts,
+            key_log_path: options.tls_key_log.clone(),
         });
         described.push("--tls-*");
     }

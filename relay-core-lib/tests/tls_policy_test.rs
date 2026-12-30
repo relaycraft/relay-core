@@ -284,6 +284,7 @@ async fn tls_passthrough_shows_the_client_the_upstream_certificate() {
         tls: TlsPolicy {
             passthrough_hosts: vec![authority.clone()],
             drop_hosts: Vec::new(),
+            ..TlsPolicy::default()
         },
         ..ProxyPolicy::default()
     };
@@ -402,6 +403,7 @@ async fn tls_drop_hosts_refuse_the_connect_and_record_why() {
         tls: TlsPolicy {
             passthrough_hosts: Vec::new(),
             drop_hosts: vec![authority.clone()],
+            ..TlsPolicy::default()
         },
         ..ProxyPolicy::default()
     };

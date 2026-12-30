@@ -297,7 +297,13 @@ async fn serve_tls_tunnel(
     let hostname = crate::proxy::tls::parse_authority(&host)
         .map(|(host, _)| host)
         .unwrap_or_else(|| host.clone());
-    let server_config = ca.gen_server_config(&hostname).await?;
+    let key_log = {
+        let key_log_path = policy_rx.borrow().tls.key_log_path.clone();
+        crate::tls::key_log_for_path(key_log_path.as_deref())
+    };
+    let server_config = ca
+        .gen_server_config_with_key_log(&hostname, key_log)
+        .await?;
 
     // 2. Configure Server TLS
     // ALPN protocols (h2, http/1.1) are already configured in gen_server_config

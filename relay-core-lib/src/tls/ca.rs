@@ -317,6 +317,29 @@ impl CertificateAuthority {
     }
 
     pub async fn gen_server_config(&self, domain: &str) -> crate::error::Result<Arc<ServerConfig>> {
+        self.gen_server_config_with_key_log(domain, None).await
+    }
+
+    /// Generate (or reuse cached) `ServerConfig` for `domain`, optionally attaching a TLS key log
+    /// sink (`SSLKEYLOGFILE` format) for Wireshark decryption.
+    pub async fn gen_server_config_with_key_log(
+        &self,
+        domain: &str,
+        key_log: Option<Arc<dyn rustls::KeyLog>>,
+    ) -> crate::error::Result<Arc<ServerConfig>> {
+        let base = self.gen_cached_server_config(domain).await?;
+        let Some(key_log) = key_log else {
+            return Ok(base);
+        };
+        let mut cfg = (*base).clone();
+        cfg.key_log = key_log;
+        Ok(Arc::new(cfg))
+    }
+
+    async fn gen_cached_server_config(
+        &self,
+        domain: &str,
+    ) -> crate::error::Result<Arc<ServerConfig>> {
         let domain = domain.to_string();
         let domain_for_error = domain.clone();
         let ca_cert = self.ca_cert.clone();

@@ -89,8 +89,11 @@ where
     let mut current_client = match client {
         Some(client) => client,
         None => Arc::new(
-            crate::proxy::upstream_tls::build_upstream_client(&startup_policy.upstream_tls)
-                .map_err(crate::error::RelayError::Proxy)?,
+            crate::proxy::upstream_tls::build_upstream_client_with_key_log(
+                &startup_policy.upstream_tls,
+                startup_policy.tls.key_log_path.as_deref(),
+            )
+            .map_err(crate::error::RelayError::Proxy)?,
         ),
     };
 
@@ -116,16 +119,22 @@ where
         tokio::spawn(async move {
             let mut applied_upstream = policy_updates.borrow().upstream.clone();
             let mut applied_upstream_tls = policy_updates.borrow().upstream_tls.clone();
+            let mut applied_key_log = policy_updates.borrow().tls.key_log_path.clone();
             loop {
                 if policy_updates.changed().await.is_err() {
                     break;
                 }
-                let (next_upstream, next_upstream_tls) = {
+                let (next_upstream, next_upstream_tls, next_key_log) = {
                     let policy = policy_updates.borrow();
-                    (policy.upstream.clone(), policy.upstream_tls.clone())
+                    (
+                        policy.upstream.clone(),
+                        policy.upstream_tls.clone(),
+                        policy.tls.key_log_path.clone(),
+                    )
                 };
                 let upstream_changed = upstream_config_changed(&applied_upstream, &next_upstream);
-                let tls_changed = applied_upstream_tls != next_upstream_tls;
+                let tls_changed =
+                    applied_upstream_tls != next_upstream_tls || applied_key_log != next_key_log;
                 if !upstream_changed && !tls_changed {
                     continue;
                 }
@@ -136,7 +145,10 @@ where
                 let next_client = if injected_client {
                     current_client.clone()
                 } else if tls_changed {
-                    match crate::proxy::upstream_tls::build_upstream_client(&next_upstream_tls) {
+                    match crate::proxy::upstream_tls::build_upstream_client_with_key_log(
+                        &next_upstream_tls,
+                        next_key_log.as_deref(),
+                    ) {
                         Ok(client) => Arc::new(client),
                         Err(error) => {
                             tracing::error!(
@@ -160,6 +172,7 @@ where
                     Ok(connector) => {
                         applied_upstream = next_upstream;
                         applied_upstream_tls = next_upstream_tls;
+                        applied_key_log = next_key_log;
                         current_client = next_client;
                         let _ = connector_tx.send(connector);
                     }

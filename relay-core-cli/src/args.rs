@@ -334,6 +334,11 @@ pub enum Commands {
         #[arg(long)]
         tls_drop: Option<String>,
 
+        /// Optional path to write NSS TLS key log lines (`SSLKEYLOGFILE` format) for Wireshark
+        /// decryption. Disabled by default; also configurable via `RELAY_TLS_KEY_LOG`.
+        #[arg(long, value_name = "PATH")]
+        tls_key_log: Option<PathBuf>,
+
         /// PEM bundle trusted for target certificates, instead of the OS trust store
         ///
         /// A bundle that cannot be read fails startup: silently falling back to the native roots

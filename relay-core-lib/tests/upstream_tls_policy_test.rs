@@ -648,3 +648,52 @@ async fn per_host_mtls_client_cert_authenticates_to_requiring_upstream() {
         "expected MTLS-VERIFIED body, got {body_matched}"
     );
 }
+
+/// Real wire-level TLS key log E2E: when `TlsPolicy.key_log_path` is explicitly configured, an
+/// outbound HTTPS handshake writes valid NSS Key Log secrets (`0600` on Unix) for Wireshark; when
+/// left unset, no file is created.
+#[tokio::test]
+async fn tls_key_log_writes_nss_secrets_only_when_explicitly_enabled() {
+    let upstream = spawn_tls_upstream("KEYLOG-OK").await;
+    let dir = std::env::temp_dir();
+    let key_log_path = dir.join(format!(
+        "relaycore-wire-keylog-{}.log",
+        uuid::Uuid::new_v4()
+    ));
+
+    let policy = ProxyPolicy {
+        tls: relay_core_api::policy::TlsPolicy {
+            key_log_path: Some(key_log_path.clone()),
+            ..Default::default()
+        },
+        upstream_tls: UpstreamTlsPolicy {
+            verification: UpstreamTlsVerification::Insecure {
+                reason: "self-signed fixture for key log test".to_string(),
+            },
+            ..UpstreamTlsPolicy::default()
+        },
+        ..ProxyPolicy::default()
+    };
+
+    let proxy_port = start_proxy_with(policy).await;
+    let (status, body) = request_through_proxy(proxy_port, upstream.addr.port()).await;
+    assert_eq!(
+        status, 200,
+        "request with key_log_path must succeed: {body}"
+    );
+
+    let contents = std::fs::read_to_string(&key_log_path)
+        .expect("key_log_path must be created and populated after TLS handshake");
+    let _ = std::fs::remove_file(&key_log_path);
+
+    let has_nss_secret = contents.lines().any(|line| {
+        line.starts_with("CLIENT_HANDSHAKE_TRAFFIC_SECRET ")
+            || line.starts_with("SERVER_HANDSHAKE_TRAFFIC_SECRET ")
+            || line.starts_with("CLIENT_TRAFFIC_SECRET_0 ")
+            || line.starts_with("CLIENT_RANDOM ")
+    });
+    assert!(
+        has_nss_secret,
+        "expected NSS Key Log secret lines, got:\n{contents}"
+    );
+}

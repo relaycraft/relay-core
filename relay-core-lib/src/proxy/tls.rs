@@ -213,6 +213,7 @@ mod tests {
         TlsPolicy {
             passthrough_hosts: passthrough.iter().map(|s| s.to_string()).collect(),
             drop_hosts: drop.iter().map(|s| s.to_string()).collect(),
+            ..TlsPolicy::default()
         }
     }
 

@@ -55,7 +55,19 @@ pub(crate) fn host_matches_pattern(pattern: &str, host: &str) -> bool {
 /// read is an operator error, and substituting the native roots or dropping client auth would make
 /// the proxy appear to work while speaking with different TLS identity/trust than the policy says.
 pub fn build_upstream_client(policy: &UpstreamTlsPolicy) -> Result<HttpsClient, String> {
+    build_upstream_client_with_key_log(policy, None)
+}
+
+/// Build the outbound HTTPS client with an optional opt-in TLS key log file (`SSLKEYLOGFILE`).
+pub fn build_upstream_client_with_key_log(
+    policy: &UpstreamTlsPolicy,
+    key_log_path: Option<&Path>,
+) -> Result<HttpsClient, String> {
+    let key_log = crate::tls::key_log_for_path(key_log_path);
     let mut default_config = build_client_config(policy)?;
+    if let Some(ref kl) = key_log {
+        default_config.key_log = kl.clone();
+    }
     // The direct transport speaks either version; the negotiated ALPN is what decides how the
     // connection is driven. Connectors that hardcode an HTTP/1.1 handshake must not advertise h2.
     default_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -63,6 +75,9 @@ pub fn build_upstream_client(policy: &UpstreamTlsPolicy) -> Result<HttpsClient, 
     let mut per_host = Vec::with_capacity(policy.client_certs.len());
     for rule in &policy.client_certs {
         let mut cfg = build_client_config_with_auth(policy, Some(rule))?;
+        if let Some(ref kl) = key_log {
+            cfg.key_log = kl.clone();
+        }
         cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         per_host.push((rule.host.clone(), cfg));
     }

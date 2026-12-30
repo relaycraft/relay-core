@@ -311,6 +311,11 @@ pub struct TlsPolicy {
     /// Targets refused at CONNECT time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drop_hosts: Vec<String>,
+
+    /// Optional path to write NSS TLS key log lines (`SSLKEYLOGFILE` format) for Wireshark
+    /// decryption (roadmap §8). Disabled (`None`) by default — never silently writes secrets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_log_path: Option<PathBuf>,
 }
 
 impl TlsPolicy {
@@ -319,7 +324,9 @@ impl TlsPolicy {
     /// Used to keep the default policy payload byte-identical to what it was before this field
     /// existed: a consumer that compares or logs the object should not see an empty section appear.
     pub fn is_empty(&self) -> bool {
-        self.passthrough_hosts.is_empty() && self.drop_hosts.is_empty()
+        self.passthrough_hosts.is_empty()
+            && self.drop_hosts.is_empty()
+            && self.key_log_path.is_none()
     }
 }
 
