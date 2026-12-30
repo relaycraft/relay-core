@@ -385,6 +385,16 @@ textarea 更是 `outline: none`，只剩 **1px、50% 透明度**的边框变化�
 - **窄窗口**：这两个弹层的宽度是 `min(固定宽度, 100vw - 2rem)`。Flow 列表在 760px 以下改为上下分栏，不再用 `min-w-[300px]` 把详情挤出屏幕。键盘焦点留在 dialog 里，直到 Esc 或点遮罩关闭；列表行仍然用 `j/k`，不加 Tab 停靠点。
 - **长列表**：窗口计算抽到 `visibleRowRange`。1 万行、视口 600px 时挂载的行数不超过「视口能放下的行 + 两侧缓冲」，单测 `flowWindow.test.ts` 锁住。界面本身仍最多保留 `MAX_FLOWS`（5000）条。
 
+### v0.18.0 新增面板视觉与行为靶场验证（2026-12-30）
+
+`scripts/ui-fixtures.sh` 与 `scripts/ui-snapshot.mjs` 已扩展覆盖 `v0.18.0` 全部新增界面（22 组截图 + 行为断言 + 亮暗双主题属性扫描，0 未捕获异常）：
+
+- **GraphQL 语义面板**（`18-graphql-semantic-dark.png`）：验证 `GraphQL query GetUser`、`Variables`、`GraphQL response · data, 1 error` 与红色错误面板渲染。
+- **MessagePack 语义面板**（`19-msgpack-semantic-dark.png`）：验证 `MessagePack · object` 解码 JSON 与下方原始 hex 视图并存。
+- **Dry-Run 规则 Diff**（`20-trace-diff-dark.png`）：点击 `Simulate active rules` 验证 `+ X-Fixture-Rule: active` 响应头变更展示。
+- **临时规则事务与规则列表修复**（`21-rules-light.png`）：验证 `Temporary Rules (1)` 倒计时、`Commit` / `Rollback` 按钮在亮色主题 0 暗色残留；同步修复规则行 `<button>` 嵌套 `<button>` 缺陷。
+- **Settings Managed Listeners 与 OpenAPI 入口**（`22-settings-light.png`）：验证 `MANAGED LISTENERS` 表单、`Upstream mTLS certs` 与 `/api/v1/openapi.json` 链接在亮色主题 0 暗色残留、全部焦点环可见。
+
 ## 引擎侧：gRPC/h2 body 捕获（已修复）
 
 `TapBody` 原本只在 `Poll::Ready(None)` 上报，于是**两类 body 进不了捕获**：hyper 对定长 body 在

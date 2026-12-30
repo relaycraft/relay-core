@@ -1387,6 +1387,9 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
 
 ### 24.10 验证体系基线
 
+- **v0.18.0 release baseline（2026-12-30，3 warmup + 5 rounds × 30s，25 connections，1KB）**：
+  **38,082.8 req/s / P99 0.88ms / cold start 54.4ms / idle RSS 6.0MB / 100% success**，全部 DoD PASS。
+  基线文件：`benchmarks/results/baseline_v0.18.0.{json,md}`。
 - **v0.15.0 release baseline（2026-11-01，5 rounds × 30s，25 connections，1KB）**：
   **33,007.8 req/s / P99 1.51ms / cold start 146ms / idle RSS 58.2MB / 100% success**，全部 DoD PASS。
   基线文件：`benchmarks/results/baseline_v0.15.0.{json,md}`。
@@ -1396,13 +1399,10 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
   旧 hyper-rustls 连接器 **38,869 req/s / P99 1.19ms / RSS 60MB**；
   新 `TlsTransport` **39,480 与 39,754 req/s / P99 1.03 与 0.95ms / RSS 60MB**（无回退）。
   TLS 路径仍缺 release 基准。
-- **计数已过期（本节此前为 493/22，后为 661/838、898、908、938）**：截至 **2026-10-30** 实测
-  `cargo test --workspace` 为 **1009 passed / 0 failed / 0 ignored**（54 个套件；Linux 上另有 5 个
-  `linux_tproxy` cmsg 解析用例，macOS 不编译，已在 Docker `rust:1.99-bookworm` 上实测通过），
-  Web UI 侧 `webui` 为 **117 passed**（另有一条浏览器靶场检查 `[event stream]`，不在 vitest 计数内）；`relay-core-lib/tests/` 中 socket 级 E2E 为
-  `wire_matrix.rs` **32 个用例** + `flow_relationships.rs` **5 个** + `sse_stream_test.rs` **3 个** +
-  `ws_extensions_test.rs` **3 个** + `tls_policy_test.rs` **3 个** + `upstream_tls_policy_test.rs` **7 个** +
-  `request_trailers_test.rs` **1 个** + `h2_reset_test.rs` **1 个** + `tls_leaf_test.rs` **2 个**，**0 个 `#[ignore]`**。
+- **实测测试计数（2026-12-30，`v0.18.0`）**：
+  `cargo test --workspace` 为 **1,081 passed / 0 failed / 0 ignored**（61 个测试套件；Linux CI 上另有 5 个 `linux_tproxy` cmsg 解析用例），
+  Web UI 侧 `vitest run` 为 **124 passed / 0 failed**（18 个测试文件；另有浏览器截图靶场 `scripts/ui-fixtures.sh` 验证）；
+  `relay-core-lib/tests/` 含 `wire_matrix.rs`、`reverse_proxy_test.rs`（7 个，含 HTTPS 入站 TLS）、`upstream_tls_policy_test.rs`（8 个，含 mTLS `WebPkiClientVerifier`）、`tls_policy_test.rs`、`flow_relationships.rs`、`sse_stream_test.rs`、`ws_extensions_test.rs`、`request_trailers_test.rs`、`h2_reset_test.rs`、`tls_leaf_test.rs` 等 socket 级 E2E，**0 个 `#[ignore]`**。
   数字只在下一次实测时更新——**不要用估算值替换它**。
 - **「不存在字节级断言」已不成立**：`wire_matrix.rs` 现在录制并断言上游 socket 实际收到的
   head/body，以及客户端在解码后实际收到的字节（gzip/br/zstd 三条重写用例）。
@@ -1531,24 +1531,19 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
 - ✅ **SSE 按序回放 / Last-Event-ID** 已做（2026-11-01，`/flows/{id}/events`）。
 - ⬜ **TLS per-client 决策**未做；wildcard/IDN 叶证书已有握手用例（`tls_leaf_test.rs`）。
 
-### 24.11 验证边界（2026-11-01）
+### 24.11 验证边界（2026-12-30 更新）
 
 这张表回答「哪些结论有实测支撑，哪些只是代码存在」——§22 的第 8 条要求文档不超出实现，
 反向同样成立：没有覆盖的能力不能因为 CI 绿就被当作已验证。
 
 | 能力 | 已实测 | 未验证 / 边界 |
 |---|---|---|
-| HTTP/1.x、H2（含 h2c 双向）、WS、SSE、gRPC framing | macOS 本机 + Linux 非 V8 套件 | 新 TLS transport 尚未在 Windows 运行；TLS 路径无 release 基准 |
-| TLS 策略（passthrough/drop、验证模式、SNI/ALPN、证书链、timing） | 线路用例 + trust matrix + HTTPS 父代理 + wildcard/IDN 握手用例 | 按**客户端**的 TLS 决策未做 |
+| HTTP/1.x、H2（含 h2c 双向）、WS、SSE、gRPC framing、Reverse HTTP/HTTPS | macOS 本机 + Linux CI 套件（1,081 Rust + 124 WebUI） | Windows CI 仅构建不运行测试；TLS 路径无 release 基准 |
+| TLS 策略（passthrough/drop、验证模式、按 host mTLS、SNI/ALPN、证书链、timing） | 线路用例 + trust matrix + HTTPS 父代理 + wildcard/IDN + `WebPkiClientVerifier` mTLS E2E | 按**客户端**的 TLS 决策未做；JA3/JA4 与 key log 未做 |
 | 透明捕获 | Linux `REDIRECT` + `SO_ORIGINAL_DST` 手工跑通（101） | TPROXY / PF / WinDivert 内核级用例；三平台无端到端 |
-| 规则 trace | store/HTTP/MCP/资源 + 未匹配用例 | 不持久化；daemon 重启即清空 |
-| Script/deno | macOS 测试通过 | 101（AMD Ryzen AI MAX+ / Ubuntu 26.04）上 V8 isolate 初始化 SIGSEGV；普通 Linux CI 待确认 |
-| 性能 | release 模式实测（见 §24.10） | 旧 `release_v0.15.0` 报告与实测差 6 倍，已不可引用 |
+| 规则 trace & 临时规则事务 | store/HTTP/MCP/CLI/WebUI + 未匹配/干跑 diff/TTL 自动回滚用例 | `RuleTraceStore` 不持久化；daemon 重启即清空 |
+| Script/deno | macOS 与标准 Linux CI 测试通过 | 特定内核环境（101 / Ubuntu 26.04）上 V8 isolate 初始化 SIGSEGV 待进一步定位 |
+| 性能 | `v0.18.0` release 模式实测（38,082.8 req/s / P99 0.88ms，见 §24.10） | 旧 `release_v0.15.0` 报告与实测差 6 倍，已不可引用 |
 
-**延后项及理由**：reverse / 多监听需要重设计 lifecycle（风险高、影响所有宿主）；
-TUN/SOCKS/DNS/WireGuard 属 Phase D，当前投入产出不匹配；HTTP/3 MITM 明确不承诺；
-cargo-fuzz 按决策 0011 不承诺。
-
-**Phase 2（部分启动）**：MCP 写工具已支持可选 `idempotency_key`（5 分钟、进程内）；
-GraphQL、OpenTelemetry 全链路、DNS/SOCKS5/TUN/WireGuard/QUIC、分布式压测——这些是扩展面，
-需要单独排优先级；本轮只做了低风险的 Phase 1 收尾（SSE 回放、Trace 面板、wildcard/IDN）。
+**明确延后项及理由**：TUN/SOCKS/DNS/WireGuard 属 Phase D，当前投入产出不匹配；
+HTTP/3 MITM 明确不承诺；`cargo-fuzz` 按决策 0011 不承诺；OpenTelemetry 全链路、Event Journal / Lazy Body 与分布式压测待后续单独排优先级。

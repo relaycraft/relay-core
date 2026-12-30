@@ -21,22 +21,11 @@
 > **Web UI 验证**：见 [`webui-verification.md`](./webui-verification.md)。UI 此前验证很少，
 > 已建立可复现的截图靶场，并记录 13 项已修缺陷与**尚未验证**的部分（亮色遮罩、键盘可达性、窄窗口、长列表性能）。
 
-> **§4 关系字段进展**（本次）：`NetworkInfo.server_host` 已记录正代代理请求的**目标**
-> （`host:port`，端口按 scheme 补全），UI 因此不再显示 `unknown`。**仍未做**：
-> `connection_id` / `parent_flow_id` / `stream_id`，以及对端**已解析地址**（正向代理不建连，
-> 无从得知；透明捕获路径才有）。
+> **§4 关系字段进展**：`NetworkInfo.server_host`、`connection_id`、`parent_flow_id`、`protocol_stack` 均已交付并有线路契约（2026-10-11）；`stream_id` 已判定不交付（hyper 不暴露，无主流应用层代理实现）。
 
-> **§24.3 gRPC/h2 body 捕获（本次更新）**：`TapBody` 的完成判定已从"只在 `Ready(None)`"扩展为
-> "`size_hint()` 归零即上报"，**定长 body 已修复**；**未知长度的 h2 流仍不进捕获**（实测确认）。
-> 同时更正早期诊断：该挂起**不是死锁**（栈显示运行时空闲在 `kevent`、无锁），而是**唤醒丢失**，
-> **已修复**：定长走 `size_hint()`、其余（含 h2 流）走 `Drop`，端到端双向验证通过。
-> 此前"`is_end_stream()` 不安全 / 丢唤醒"的结论**已作废**，真因是**测试夹具给出一个容量 10
-> 且从不读取的通道**，而请求处理用阻塞发送（详见
-> [`design-tap-body-completion.md`](./design-tap-body-completion.md) §6bis）。
-
-- **Status**: Snapshot refreshed / 非路线图（2026-11-01 增量更新；正文仍以 2026-09-13 审计为底）
-- **Date**: 2026-11-01
-- **Commit**: `b41b030`
+- **Status**: Refreshed at `v0.18.0`（2026-12-30）
+- **Date**: 2026-12-30
+- **Version**: `v0.18.0`（基线 `baseline_v0.18.0.{json,md}`；实测 1,081 Rust + 124 WebUI 用例全绿）
 - **方法**: 6 个独立只读审计 + 1 次实测；每条结论均以 `file:line` 或可复现命令为依据
 - **与路线图的关系**: [`l7-first-engine-evolution-roadmap.md`](./l7-first-engine-evolution-roadmap.md) 仍是**规划与验收的唯一权威**。
   本文只回答「**现状是什么**」，并为下一步排序提供证据。凡两者冲突，以代码与实测为准，并应修正路线图。
@@ -88,7 +77,7 @@
 |---|---|---|
 | 事件 | ~~`FlowEvent::Started` / `HeadersReceived` / `BodyChunk` / `MessageReceived`~~ | **已修（2026-10-11/12）**：四者都有了真实生产者——SSE 事件给 `MessageReceived`，`FlowUpdate::Stage` 给 `Started`/`HeadersReceived`，`FlowUpdate::HttpBody` 给 `BodyChunk`（`truncated` 由观察者声明，不再靠猜） |
 | 关闭原因 | `CloseReason::TlsError` | **已有生产者**（2026-10-30）：出站 TLS 校验失败写入 Flow；入站 MITM 握手失败仍无 Flow 可承载（§24.7） |
-| Flow 字段 | `ResponseTiming.connect_time_ms` / `ssl_time_ms`、`NetworkInfo.sni`、`tls_version` | 生产代码只写 `None`（`proxy/server.rs:171-172` 为 TODO） |
+| Flow 字段 | ~~`ResponseTiming.connect_time_ms` / `ssl_time_ms`、`NetworkInfo.sni`、`tls_version`~~ | **已修（2026-10-28/30）**：`sni`/`tls_version`/`alpn` 由 `serve_tls_tunnel` 写入；`connect_time_ms`/`ssl_time_ms` 由 `TlsTransport` 在新建直连写入（复用连接与父代理诚实保留 `None`） |
 | 指标 | `proxy_invalid_method_total`、`proxy_retry_total` | **已修**：两者都**无任何增量点** ⇒ **永远显示健康**。已从导出面移除（原因写在 `relay-core-lib/src/metrics.rs`），并计入「禁止宣传不存在的能力」类 |
 
 反向也有一例：**代理侧真实存在约 20 个丢弃计数点**（`websocket.rs` 等），但那个计数器**从未导出**
@@ -107,46 +96,19 @@
 | `CoreState::redact_stored_history` | **已接线**：脱敏 `false → true` 时自动执行（后台） | 打开脱敏现在会重写既有历史；只重写历史、不再重复重写（已锁测试） |
 | `ScriptEngine::set_fetch_config` | **已接线**：`--script-fetch-allow` → `CoreState::set_script_fetch_allow` → 引擎 | `relay.fetch` 首次可由宿主启用；**必须在 `load_script` 之前设置**（引擎在构造时快照配置），该顺序要求已写在 setter 文档上 |
 | `QuicMode::ExperimentalMitm` | **零调用者**（cfg 门控变体） | 与 §20「暂不投入」边界一致，但它是「未接线的 API 枚举」，正是该条禁止的形态 |
-| `get_flows_dropped()` | **零调用者** | 真实存在的代理侧丢弃计数没有出口 |
+| `get_flows_dropped()` | **已接线**：导出为 `relay_core_proxy_flows_dropped_total` | 代理侧丢弃计数已在 Prometheus 与 JSON 指标面可见 |
 
-### 2.2 策略与实际行为不一致（`BodyObservation`）
+### 2.2 策略与实际行为不一致（`BodyObservation`）—— ✅ 已修复（2026-12-29）
 
-`BodyObservation::Off` 的文档说「Retain nothing」，决策 [`0002`](./decisions/0002-body-observation-policy.md) 也说引擎默认 `Off` 是为了「无消费者时零拷贝」。但
-`relay-core-lib/src/proxy/http.rs` 在**两个方向都无条件安装** `TapBody`，预算取 `policy.max_body_size`（默认 10 MiB），
-并把保留下来的前缀发布为 `FlowUpdate::HttpBody`。
+`BodyObservation::Off` 已真正实现零拷贝透传（无消费者时不安装 `TapBody`），且 `BodyObservation` 枚举默认与 `ProxyPolicy::default()` 统一为 `Off`（不再因省略字段而静默退化为 `Prefixed`）；同时修复了 `BodyObservation::Full` 下未 poll 的 `TapBody::drop()` 用 0 字节覆盖已缓冲响应体的竞态（`15be968`）。
 
-- 影响：不是字节错误，而是**成本与承诺不符**——`Off` 并不「零拷贝」，`Full` 对**规则**生效仍需存在 body 阶段规则。
-- 同一字段的两份文档互相矛盾：`relay-core-api/src/policy.rs:183-184` 承认 tap 存在，`body_plan.rs` 里 `Off` 却写「Retain nothing」。
-- 附带不一致：`body_observation` 字段是 `#[serde(default)]`，会取枚举的 `#[default] = Prefixed`，而 `ProxyPolicy::default()` 显式给 `Off` ⇒ **省略该字段的 JSON 会静默把策略从 Off 变成 Prefixed**。
+### 2.2b 安全面：三处「默认不设防」—— ✅ 已收敛
 
-### 2.2b 安全面：三处「默认不设防」
+1. **CA 私钥权限**：已改为 `0600` 创建并修正旧文件，有断言测试（`relay-core-lib/src/tls/ca.rs`）。
+2. **脱敏默认开启**：`RedactionPolicy::default()` 为 `enabled: true` + `redact_bodies: false`，`Authorization` / `Cookie` / 敏感 query 默认在落盘前与输出前清除。
+3. **依赖审计与安全升级**：`deny.toml` + `cargo-deny` + Dependabot 已接入 CI；2026-12-29 已升级 `rustls 0.23.49` 并切换 `aws-lc-rs`，彻底消除此前的 4 条 `rustls-webpki` TLS 证书校验漏洞。
 
-均已在代码与文件系统上核实：
-
-1. **CA 私钥以 `0644` 落盘。** `relay-core-lib/src/tls/ca.rs:247-251` 用普通 `fs::write`，工作区内**没有任何** `set_permissions`；本机实测 `ca_key.pem` 为 `-rw-r--r--`（仓库根与 `relay-core-cli/` 各一份）。
-   好消息：这两个文件**未被 git 跟踪**且被 `.gitignore:80` 覆盖，因此没有泄漏进版本库；坏消息是同一台机器上的任何用户都能读走签发任意站点的能力。
-2. **脱敏默认开启（header/query），body 仍为 opt-in。** `RedactionPolicy::default()` 现为 `enabled:true` + `redact_bodies:false`（`relay-core-api/src/policy.rs:128-144`）⇒ `Authorization` / `Cookie` / 敏感 query 默认在落盘前与输出前被清除；`redact_bodies` 关闭时 body 仍原样存储（改 body 会改变规则/脚本看到的载荷，因此留给操作者显式开启）。
-3. **依赖漏洞门禁（本次新增后暴露出一批真实漏洞）。** 此前无 `deny.toml`、无 `cargo-deny`/`cargo-audit` 步骤、无 dependabot。
-   现在 CI 有 `audit` job：**licences 与 bans 为阻塞门禁**（已实测通过），advisories 先作为**追踪项**（见下）。
-
-   实测 `cargo deny check advisories` 的存量清单（2026-09-13，`Cargo.lock`）：
-
-   | 依赖 | 问题 | 与本项目的关系 |
-   |---|---|---|
-   | `rustls-webpki 0.101.7` | **3 条证书校验漏洞**：URI name constraints 被错误接受、wildcard name constraints 被接受、CRL 解析可 panic | 直击威胁模型：本引擎做上游证书校验 |
-   | `h2 0.4.15` | 空 DATA 帧无界（DoS） | MITM 后的 H2 路径正在用 |
-   | `quick-xml 0.39.4` | 属性名重复检查为二次复杂度；`NsReader` 命名空间分配无界 | 间接依赖 |
-   | `rustls-pemfile 2.2.0` | 已停止维护 | 与证书 PEM 解析相关 |
-   | `lru 0.16.4` | `LruCache::pop()` 缺 panic 安全，潜在 UAF（unsound） | 间接依赖 |
-   | `atomic` | `fmt::Pointer` 实现中无效指针解引用 | 间接依赖 |
-   | `spin 0.9.8` | 版本被 yank | 经 `sqlx-sqlite` → `flume` |
-
-   **未做任何 ignore**：把其中任何一条写进 `ignore` 等于替团队做了一次安全决策，因此这些条目只报告、不被接受。
-   收敛方式已决策：**由 Dependabot 接管**（[`decisions/0004`](./decisions/0004-dependency-advisories-owned-by-dependabot.md)），
-   不逐条人工分类。因此 **CI 全绿不等于没有已知漏洞**——在 Dependabot 接入前，
-   本表是唯一权威清单，且这些漏洞**不会阻塞发布**（有意接受）。
-
-另有一处能力缺口值得单列：**没有「按 host 决定 MITM / passthrough / drop」的策略**。每个 CONNECT 都无条件 MITM（`proxy/http.rs:46-96` → `tunnel.rs:41`），因此使用证书 pinning 的客户端只能失败——而 §8 的验收标准正是「可按策略 passthrough 而非只能失败」。
+> 注：按目标的 `MITM / passthrough / drop`（决策 0012）与按 host 的出站 mTLS 客户端证书（`v0.18.0`）也均已交付并由线路 E2E 锁定。
 
 ### 2.3 文档失真（两个方向，且已修好的一项仍被列为未修）
 
