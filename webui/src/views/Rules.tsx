@@ -258,14 +258,23 @@ export default function RulesView() {
           </Show>
           <For each={rules()}>
             {(rule) => (
-              <button
-                class={`w-full text-left p-2 border-b border-border/30 text-xs transition-colors ${
+              <div
+                role="button"
+                tabIndex={0}
+                class={`w-full text-left p-2 border-b border-border/30 text-xs transition-colors cursor-pointer ${
                   selectedId() === rule.id ? 'bg-accent/15 text-text' : 'hover:bg-hover text-text-dim'
                 }`}
                 onClick={() => selectRule(rule)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    selectRule(rule);
+                  }
+                }}
               >
                 <div class="flex items-center gap-2">
                   <button
+                    type="button"
                     class={`w-2.5 h-2.5 rounded-full shrink-0 ${rule.active ? 'bg-success' : 'bg-text-faint'}`}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -281,7 +290,7 @@ export default function RulesView() {
                   <span>P:{rule.priority}</span>
                   <span>{rule.termination}</span>
                 </div>
-              </button>
+              </div>
             )}
           </For>
         </div>

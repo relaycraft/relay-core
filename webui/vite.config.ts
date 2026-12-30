@@ -7,7 +7,7 @@ export default defineConfig({
   plugins: [tailwindcss(), solid()],
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src'),
+      '@': resolve(import.meta.dirname, 'src'),
     },
   },
   build: {

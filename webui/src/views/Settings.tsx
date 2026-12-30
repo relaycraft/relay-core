@@ -235,7 +235,9 @@ export default function SettingsView() {
                   <span class="text-text-dim">Upstream mTLS certs</span>
                   <span>
                     {(p().upstream_tls?.client_certs?.length ?? 0) > 0
-                      ? `${p().upstream_tls!.client_certs!.length} host rule(s)`
+                      ? `${p().upstream_tls!.client_certs!.length} host rule(s): ${p()
+                          .upstream_tls!.client_certs!.map((c) => c.host)
+                          .join(', ')}`
                       : 'none'}
                   </span>
                 </div>
@@ -265,6 +267,15 @@ export default function SettingsView() {
                   <span>{p().transparent_enabled ? 'enabled' : 'disabled'}</span>
                   <span class="text-text-dim">Upstream</span>
                   <span>{p().upstream?.proxy_url ?? 'none'}</span>
+                  <span class="text-text-dim">API Schema</span>
+                  <a
+                    href="/api/v1/openapi.json"
+                    target="_blank"
+                    rel="noreferrer"
+                    class="text-accent hover:underline font-mono"
+                  >
+                    /api/v1/openapi.json (OpenAPI 3.1)
+                  </a>
                 </div>
               </section>
 
