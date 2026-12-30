@@ -133,8 +133,17 @@ jobs:
           platform="${{ matrix.npm_platform }}"
           if npm view "$name@$version" version >/dev/null 2>&1; then
             echo "$name@$version is already published."
-          elif ! npm publish --access public; then
-            echo "npm publish did not succeed; waiting in case the registry already accepted $name@$version."
+          else
+            pub_log="$(mktemp)"
+            if ! npm publish --access public 2>&1 | tee "$pub_log"; then
+              if grep -qE "code E40[134]|ENEEDAUTH|Access token expired|Unable to authenticate" "$pub_log"; then
+                echo "::error::npm publish failed with authentication/permission error; update NPM_TOKEN and re-run." >&2
+                rm -f "$pub_log"
+                exit 1
+              fi
+              echo "npm publish did not succeed; waiting in case the registry already accepted $name@$version."
+            fi
+            rm -f "$pub_log"
           fi
           node ../../scripts/verify-platform-packages.js "$version" "$platform"
         # The check is POSIX shell; a Windows runner would otherwise run it under PowerShell.
