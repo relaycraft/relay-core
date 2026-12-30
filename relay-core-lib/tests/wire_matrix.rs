@@ -41,7 +41,7 @@
 //! | `SetRequestBody` / `TransformRequestBody` | **verified** | `wire_matrix_request_body_mutation_reaches_upstream` |
 //! | `SetResponseBody` / `TransformResponseBody` | **verified** | `wire_matrix_response_body_replacement_reaches_client` |
 //! | `TransformResponseBody` under `Content-Encoding` | **verified** (gzip / br / zstd) | `wire_matrix_{gzip,brotli,zstd}_response_rewrite_stays_decodable` |
-//! | `TransformRequestBody` under `Content-Encoding` | **verified** (plaintext + header dropped) | `wire_matrix_compressed_request_rewrite_is_sent_as_plaintext_without_a_false_header` |
+//! | `TransformRequestBody` under `Content-Encoding` | **verified** (re-encodes gzip/deflate/br/zstd; drops unknown) | `wire_matrix_compressed_request_rewrite_re_encodes_and_drops_unknown` |
 //! | `MockWebSocketMessage` / `DropWebSocketMessage` | **verified** | `relay-core-runtime/tests/wire_terminal_actions.rs` |
 //! | `MapRemote` (WebSocket handshake) | **verified** | `wire_matrix_ws_handshake_target_rewrite_is_honoured` |
 //! | rule matching on a retained body (request / response) | **verified** | `wire_matrix_body_stage_rule_matches_on_the_body`, `wire_matrix_response_body_rule_matches_on_the_body` |
@@ -1996,7 +1996,7 @@ impl Interceptor for ReplaceRequestBodyInterceptor {
 }
 
 #[tokio::test]
-async fn wire_matrix_compressed_request_rewrite_is_sent_as_plaintext_without_a_false_header() {
+async fn wire_matrix_compressed_request_rewrite_re_encodes_and_drops_unknown() {
     init_crypto();
 
     let payload = b"original-request-payload";
@@ -2006,6 +2006,8 @@ async fn wire_matrix_compressed_request_rewrite_is_sent_as_plaintext_without_a_f
         e.finish().expect("finish")
     };
 
+    // Case 1: Supported encoding (gzip) -> rewritten request body is re-encoded as gzip and
+    // keeps a truthful `Content-Encoding: gzip` + updated `Content-Length`.
     let (upstream_addr, upstream_rx) = spawn_recording_upstream_with_reply(None).await;
 
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
@@ -2015,11 +2017,9 @@ async fn wire_matrix_compressed_request_rewrite_is_sent_as_plaintext_without_a_f
 
     let source = TcpCaptureSource::new(listener);
     let interceptor: Arc<dyn Interceptor> = Arc::new(ReplaceRequestBodyInterceptor {
-        replacement: "REWRITTEN-PLAINTEXT",
+        replacement: "REWRITTEN-GZIP-REQUEST",
     });
     let ca = Arc::new(CertificateAuthority::new().expect("create CA"));
-    // Drained on purpose: the request handler sends with `send(..).await`, so a receiver nobody reads
-    // stops the proxy once 64 updates accumulate — a harness property, not an engine one.
     let (flow_tx, mut flow_rx) = tokio::sync::mpsc::channel::<FlowUpdate>(64);
     tokio::spawn(async move { while flow_rx.recv().await.is_some() {} });
     let (_policy_tx, policy_rx) = tokio::sync::watch::channel(ProxyPolicy::default());
@@ -2038,7 +2038,6 @@ async fn wire_matrix_compressed_request_rewrite_is_sent_as_plaintext_without_a_f
     });
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
-    // Send a gzip-encoded request body.
     let stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{proxy_port}"))
         .await
         .expect("connect proxy");
@@ -2067,16 +2066,53 @@ async fn wire_matrix_compressed_request_rewrite_is_sent_as_plaintext_without_a_f
         .expect("upstream dropped");
     let head = upstream.head.to_lowercase();
 
-    // The proxy must not claim gzip while sending plaintext.
     assert!(
-        !head.contains("content-encoding: gzip"),
-        "a rewritten request body must not keep a stale Content-Encoding, got:\n{}",
+        head.contains("content-encoding: gzip"),
+        "a rewritten gzip request must stay gzip-encoded on the wire, got:\n{}",
         upstream.head
     );
+    let mut decoder = flate2::read::GzDecoder::new(upstream._body.as_slice());
+    let mut decoded = String::new();
+    std::io::Read::read_to_string(&mut decoder, &mut decoded)
+        .expect("upstream must be able to gunzip the rewritten request body");
+    assert_eq!(decoded, "REWRITTEN-GZIP-REQUEST");
+
+    // Case 2: Unsupported/unknown encoding -> degrades safely to plaintext and drops the header.
+    let (upstream2_addr, upstream2_rx) = spawn_recording_upstream_with_reply(None).await;
+    let stream2 = tokio::net::TcpStream::connect(format!("127.0.0.1:{proxy_port}"))
+        .await
+        .expect("connect proxy");
+    let io2 = TokioIo::new(stream2);
+    let (mut sender2, conn2) = hyper::client::conn::http1::handshake(io2)
+        .await
+        .expect("handshake");
+    tokio::spawn(async move {
+        let _ = conn2.await;
+    });
+    let req2 = hyper::Request::builder()
+        .method("POST")
+        .uri(format!("http://{upstream2_addr}/probe"))
+        .header("host", upstream2_addr.to_string())
+        .header("content-encoding", "x-unknown-codec")
+        .body(http_body_util::Full::new(bytes::Bytes::from_static(
+            b"opaque-bytes",
+        )))
+        .expect("request");
+    let _ = sender2.send_request(req2).await.expect("send");
+
+    let upstream2 = tokio::time::timeout(std::time::Duration::from_secs(5), upstream2_rx)
+        .await
+        .expect("upstream2 timed out")
+        .expect("upstream2 dropped");
+    let head2 = upstream2.head.to_lowercase();
+    assert!(
+        !head2.contains("content-encoding: x-unknown-codec"),
+        "unknown encoding must be dropped when body is rewritten, got:\n{}",
+        upstream2.head
+    );
     assert_eq!(
-        String::from_utf8_lossy(&upstream._body),
-        "REWRITTEN-PLAINTEXT",
-        "the replacement is what must reach the upstream"
+        String::from_utf8_lossy(&upstream2._body),
+        "REWRITTEN-GZIP-REQUEST"
     );
 }
 

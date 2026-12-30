@@ -404,6 +404,16 @@ pub fn reframe_request_headers_for_replaced_body(
     headers: &[(String, String)],
     body_len: usize,
 ) -> Vec<(String, String)> {
+    reframe_request_headers_for_replaced_body_with_encoding(headers, body_len, None)
+}
+
+/// Rewrite request headers for a replaced request body, optionally re-applying the `Content-Encoding`
+/// that was actually used to encode the forwarded wire bytes.
+pub fn reframe_request_headers_for_replaced_body_with_encoding(
+    headers: &[(String, String)],
+    body_len: usize,
+    content_encoding: Option<&str>,
+) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = headers
         .iter()
         .filter(|(k, _)| {
@@ -414,6 +424,9 @@ pub fn reframe_request_headers_for_replaced_body(
         .cloned()
         .collect();
 
+    if let Some(encoding) = content_encoding {
+        out.push(("Content-Encoding".to_string(), encoding.to_string()));
+    }
     out.push(("Content-Length".to_string(), body_len.to_string()));
     out
 }
@@ -559,6 +572,30 @@ pub fn build_forward_request(
     loop_detector: &LoopDetector,
     body_replaced: bool,
 ) -> Result<Request<HttpBody>, Response<HttpBody>> {
+    let body_override = if body_replaced {
+        Some((request_body_from_flow_len(flow).unwrap_or(0), None))
+    } else {
+        None
+    };
+    build_forward_request_with_body_override(
+        flow,
+        body,
+        target_addr,
+        policy,
+        loop_detector,
+        body_override,
+    )
+}
+
+#[allow(clippy::result_large_err)]
+pub fn build_forward_request_with_body_override(
+    flow: &mut Flow,
+    body: HttpBody,
+    target_addr: Option<SocketAddr>,
+    policy: &ProxyPolicy,
+    loop_detector: &LoopDetector,
+    body_override: Option<(usize, Option<&str>)>,
+) -> Result<Request<HttpBody>, Response<HttpBody>> {
     let current_req = if let Layer::Http(http) = &flow.layer {
         &http.request
     } else {
@@ -621,15 +658,16 @@ pub fn build_forward_request(
 
     forward_req_builder = forward_req_builder.uri(target_url.as_str());
 
-    // When the body was replaced, framing must describe the NEW bytes: the client's
-    // content-length/transfer-encoding/content-encoding no longer apply.
-    let headers: Vec<(String, String)> = if body_replaced {
-        reframe_request_headers_for_replaced_body(
+    // When the body was replaced, framing must describe the NEW wire bytes: the client's
+    // content-length/transfer-encoding no longer apply, and content-encoding must match the
+    // encoding actually applied to `body` (or be omitted if sent plaintext).
+    let headers: Vec<(String, String)> = match body_override {
+        Some((wire_len, encoding)) => reframe_request_headers_for_replaced_body_with_encoding(
             &current_req.headers,
-            request_body_from_flow_len(flow).unwrap_or(0),
-        )
-    } else {
-        current_req.headers.clone()
+            wire_len,
+            encoding,
+        ),
+        None => current_req.headers.clone(),
     };
     // HTTP/2 may split one Cookie into several fields. An upstream that reads only the
     // first (common in SSO) then drops the session. RFC 6265 allows a single Cookie header.

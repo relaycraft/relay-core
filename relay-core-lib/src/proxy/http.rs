@@ -12,10 +12,10 @@ use crate::proxy::body_plan::{
 };
 use crate::proxy::circuit_breaker::CircuitBreaker;
 use crate::proxy::http_utils::{
-    ExchangeOrigin, body_data_to_bytes, build_client_response_head, build_forward_request,
-    build_request_body_from_flow, create_error_response, create_initial_flow, mock_to_response,
-    parse_request_meta, reframe_response_headers_for_replaced_body, request_body_from_flow_len,
-    update_flow_with_response_headers,
+    ExchangeOrigin, body_data_to_bytes, build_client_response_head,
+    build_forward_request_with_body_override, create_error_response, create_initial_flow,
+    mock_to_response, parse_request_meta, reframe_response_headers_for_replaced_body,
+    request_body_from_flow_len, update_flow_with_response_headers,
 };
 use crate::proxy::outbound::OutboundConnector;
 use crate::proxy::reverse::{REVERSE_TAG, ReverseProxyConfig, apply_reverse_target};
@@ -666,7 +666,9 @@ where
     }
 
     // Convergence: when an interceptor replaced the request body, the Flow holds the authoritative
-    // bytes. Materialize them and reframe, instead of forwarding the untouched client stream.
+    // plaintext bytes. Re-encode them symmetrically with the response path so an upstream expecting
+    // gzip/deflate/br/zstd still receives valid compressed bytes, and drop Content-Encoding when
+    // re-encoding is impossible (never lie about the wire encoding).
     // A body nobody replaced keeps streaming — buffering it would cost the streaming property
     // for nothing (roadmap §22).
     let flow_request_body = match request_body_from_flow_len(&flow) {
@@ -676,18 +678,41 @@ where
         },
         None => None,
     };
-    let body_replaced = flow_request_body.is_some();
+    let mut request_encoding_applied: Option<String> = None;
+    let mut request_wire_len: Option<usize> = None;
     if let Some(body_data) = &flow_request_body {
-        current_body = build_request_body_from_flow(body_data);
+        let original_encoding = match &flow.layer {
+            Layer::Http(http) => {
+                crate::proxy::content_encoding::content_encoding_of(&http.request.headers)
+            }
+            _ => None,
+        };
+        let plain = body_data_to_bytes(Some(body_data));
+        let (wire_bytes, encoding) = crate::proxy::content_encoding::encode_after_rewrite(
+            &plain,
+            original_encoding.as_deref(),
+        );
+        if encoding.is_none()
+            && !crate::proxy::content_encoding::parse_encodings(original_encoding.as_deref())
+                .is_empty()
+        {
+            flow.tags.push("body-encoding-dropped".to_string());
+        }
+        request_wire_len = Some(wire_bytes.len());
+        request_encoding_applied = encoding;
+        current_body = Full::new(Bytes::from(wire_bytes))
+            .map_err(|e| -> BoxError { e.into() })
+            .boxed();
     }
 
-    let forward_req = match build_forward_request(
+    let body_override = request_wire_len.map(|len| (len, request_encoding_applied.as_deref()));
+    let forward_req = match build_forward_request_with_body_override(
         &mut flow,
         current_body,
         target_addr,
         &policy,
         &loop_detector,
-        body_replaced,
+        body_override,
     ) {
         Ok(req) => req,
         Err(res) => return Ok(res),
