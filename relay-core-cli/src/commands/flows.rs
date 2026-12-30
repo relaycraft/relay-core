@@ -1,10 +1,183 @@
+use crate::args::FlowsAction;
 use crate::sse_client;
+use crate::utils::load_rules;
 use anyhow::{Context, Result, bail};
 use relay_core_api::modification::{FlowQuery, FlowSummary, parse_flow_filter};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use tracing::info;
 
 use super::daemon_client::{ResolvedDaemon, resolve_daemon};
+
+pub async fn execute_action(action: FlowsAction) -> Result<()> {
+    match action {
+        FlowsAction::Inspect { id, api_url, json } => {
+            let daemon = resolve_daemon(api_url.as_deref()).await?;
+            let url = format!("{}/api/v1/flows/{id}/inspect", daemon.base_url);
+            let client = reqwest::Client::new();
+            let mut req = client.get(&url);
+            if let Some(token) = daemon.token.as_deref() {
+                req = req.bearer_auth(token);
+            }
+            let val: Value = req
+                .send()
+                .await
+                .context("GET /api/v1/flows/{id}/inspect failed")?
+                .error_for_status()
+                .context("flow inspection failed")?
+                .json()
+                .await
+                .context("decode FlowInspection JSON")?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!("Flow: {}", val["flow_id"].as_str().unwrap_or(&id));
+                if let Some(r) = val.get("request").filter(|v| !v.is_null()) {
+                    println!(
+                        "  Request:  kind={} mime={} bytes={}",
+                        r["content"]["kind"].as_str().unwrap_or("?"),
+                        r["metadata"]["mime_type"].as_str().unwrap_or("-"),
+                        r["metadata"]["stored_bytes"].as_u64().unwrap_or(0)
+                    );
+                }
+                if let Some(r) = val.get("response").filter(|v| !v.is_null()) {
+                    println!(
+                        "  Response: kind={} mime={} bytes={}",
+                        r["content"]["kind"].as_str().unwrap_or("?"),
+                        r["metadata"]["mime_type"].as_str().unwrap_or("-"),
+                        r["metadata"]["stored_bytes"].as_u64().unwrap_or(0)
+                    );
+                }
+                if let Some(ws) = val.get("websocket_messages").and_then(Value::as_array)
+                    && !ws.is_empty()
+                {
+                    println!("  WebSocket messages inspected: {}", ws.len());
+                    for (idx, msg) in ws.iter().take(10).enumerate() {
+                        println!(
+                            "    [{}] {} {} kind={}",
+                            idx,
+                            msg["direction"].as_str().unwrap_or("?"),
+                            msg["opcode"].as_str().unwrap_or("?"),
+                            msg["content"]["kind"].as_str().unwrap_or("?")
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        FlowsAction::Explain {
+            id,
+            rules,
+            api_url,
+            json,
+        } => {
+            let daemon = resolve_daemon(api_url.as_deref()).await?;
+            let payload = match rules {
+                Some(path) => {
+                    let loaded = load_rules(&path)?;
+                    json!({ "rules": loaded })
+                }
+                None => json!({}),
+            };
+            let url = format!("{}/api/v1/flows/{id}/explain-rules", daemon.base_url);
+            let client = reqwest::Client::new();
+            let mut req = client.post(&url).json(&payload);
+            if let Some(token) = daemon.token.as_deref() {
+                req = req.bearer_auth(token);
+            }
+            let val: Value = req
+                .send()
+                .await
+                .context("POST /api/v1/flows/{id}/explain-rules failed")?
+                .error_for_status()
+                .context("rule explain failed")?
+                .json()
+                .await
+                .context("decode FlowMutationDiff JSON")?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let changed = val["has_changes"].as_bool().unwrap_or(false);
+                let matched = val["matched_rules"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                println!(
+                    "Dry-run diff for {}: changes={} matched=[{}]",
+                    id, changed, matched
+                );
+                if val["terminated"].as_bool().unwrap_or(false) {
+                    println!(
+                        "  Terminated by {} ({})",
+                        val["terminated_by"].as_str().unwrap_or("?"),
+                        val["termination_reason"].as_str().unwrap_or("?")
+                    );
+                }
+                if let Some(sc) = val["response"]["status_changed"].as_array()
+                    && sc.len() == 2
+                {
+                    println!("  Response status: {} -> {}", sc[0], sc[1]);
+                }
+            }
+            Ok(())
+        }
+        FlowsAction::ServerReplay {
+            id,
+            ttl,
+            permanent,
+            match_query,
+            any_method,
+            api_url,
+            json,
+        } => {
+            let daemon = resolve_daemon(api_url.as_deref()).await?;
+            let url = format!("{}/api/v1/flows/{id}/server-replay", daemon.base_url);
+            let client = reqwest::Client::new();
+            let mut req = client.post(&url).json(&json!({
+                "match_method": !any_method,
+                "match_query": match_query,
+                "temporary": !permanent,
+                "ttl_secs": ttl
+            }));
+            if let Some(token) = daemon.token.as_deref() {
+                req = req.bearer_auth(token);
+            }
+            let val: Value = req
+                .send()
+                .await
+                .context("POST /api/v1/flows/{id}/server-replay failed")?
+                .error_for_status()
+                .context("server-replay request failed")?
+                .json()
+                .await
+                .context("decode server-replay response")?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!(
+                    "Installed server-replay rule {} (status {}, temporary={})",
+                    val["rule_id"].as_str().unwrap_or("?"),
+                    val["status"].as_u64().unwrap_or(0),
+                    val["temporary"].as_bool().unwrap_or(false)
+                );
+                if let Some(tx) = val["transaction_id"].as_str() {
+                    println!(
+                        "  Transaction ID: {tx} (rollback with `relay-core rules rollback {tx}`)"
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct FlowSearchResponse {

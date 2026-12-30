@@ -62,6 +62,7 @@ pub struct RunOptions {
     pub tls_drop: Option<String>,
     pub upstream_ca: Option<PathBuf>,
     pub upstream_insecure: Option<String>,
+    pub upstream_client_certs: Vec<String>,
 }
 
 pub async fn execute(options: RunOptions) -> Result<()> {
@@ -114,6 +115,7 @@ pub async fn execute(options: RunOptions) -> Result<()> {
         tls_drop: options.tls_drop.clone(),
         upstream_ca: options.upstream_ca.clone(),
         upstream_insecure: options.upstream_insecure.clone(),
+        upstream_client_certs: options.upstream_client_certs.clone(),
         idle_timeout_secs: 0,
     };
 

@@ -78,6 +78,99 @@ pub async fn execute(action: RulesAction) -> Result<()> {
                 }
             }
         }
+        RulesAction::Transactions { api_url, json } => {
+            let daemon = resolve_daemon(api_url.as_deref()).await?;
+            let url = format!("{}/api/v1/rules/transactions", daemon.base_url);
+            let client = reqwest::Client::new();
+            let mut req = client.get(&url);
+            if let Some(token) = daemon.token.as_deref() {
+                req = req.bearer_auth(token);
+            }
+            let val: serde_json::Value = req
+                .send()
+                .await
+                .context("GET /api/v1/rules/transactions failed")?
+                .error_for_status()
+                .context("listing rule transactions failed")?
+                .json()
+                .await
+                .context("decode rule transactions JSON")?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let list = val["transactions"].as_array().cloned().unwrap_or_default();
+                if list.is_empty() {
+                    println!("No active temporary rule transactions.");
+                } else {
+                    println!("{} active temporary rule transaction(s):", list.len());
+                    for tx in &list {
+                        let id = tx["transaction_id"].as_str().unwrap_or("?");
+                        let count = tx["rule_ids"].as_array().map(Vec::len).unwrap_or(0);
+                        let ttl = tx["ttl_secs"]
+                            .as_u64()
+                            .map(|s| format!("{s}s"))
+                            .unwrap_or_else(|| "none".to_string());
+                        let note = tx["note"].as_str().unwrap_or("");
+                        println!("  - {id} ({count} rule(s), ttl={ttl}) {note}");
+                    }
+                }
+            }
+        }
+        RulesAction::Commit { id, api_url, json } => {
+            let daemon = resolve_daemon(api_url.as_deref()).await?;
+            let url = format!("{}/api/v1/rules/transactions/{id}/commit", daemon.base_url);
+            let client = reqwest::Client::new();
+            let mut req = client.post(&url);
+            if let Some(token) = daemon.token.as_deref() {
+                req = req.bearer_auth(token);
+            }
+            let val: serde_json::Value = req
+                .send()
+                .await
+                .context("POST /api/v1/rules/transactions/{id}/commit failed")?
+                .error_for_status()
+                .context("committing rule transaction failed")?
+                .json()
+                .await
+                .context("decode commit response JSON")?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                println!("Committed rule transaction {id} (rules are now permanent).");
+            }
+        }
+        RulesAction::Rollback { id, api_url, json } => {
+            let daemon = resolve_daemon(api_url.as_deref()).await?;
+            let url = format!("{}/api/v1/rules/transactions/{id}", daemon.base_url);
+            let client = reqwest::Client::new();
+            let mut req = client.delete(&url);
+            if let Some(token) = daemon.token.as_deref() {
+                req = req.bearer_auth(token);
+            }
+            let val: serde_json::Value = req
+                .send()
+                .await
+                .context("DELETE /api/v1/rules/transactions/{id} failed")?
+                .error_for_status()
+                .context("rolling back rule transaction failed")?
+                .json()
+                .await
+                .context("decode rollback response JSON")?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let removed = val["removed_rule_ids"]
+                    .as_array()
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let restored = val["restored_rule_ids"]
+                    .as_array()
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                println!("Rolled back transaction {id} (removed={removed}, restored={restored}).");
+            }
+        }
     }
     Ok(())
 }

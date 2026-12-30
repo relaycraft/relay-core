@@ -347,6 +347,13 @@ pub enum Commands {
         /// verification failure, and the mode is visible in GET /api/v1/policy.
         #[arg(long, conflicts_with = "upstream_ca")]
         upstream_insecure: Option<String>,
+
+        /// Present a client certificate when dialing matching HTTPS targets (mTLS).
+        ///
+        /// Format: HOST=CERT_PEM_PATH,KEY_PEM_PATH (repeatable; HOST accepts exact host/IP,
+        /// '*.example.com', or '*').
+        #[arg(long = "upstream-client-cert", value_name = "HOST=CERT,KEY")]
+        upstream_client_certs: Vec<String>,
     },
     /// Manage Certificate Authority
     Ca {
@@ -364,8 +371,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: ScriptsAction,
     },
-    /// List captured flows, or follow live traffic with --follow
+    /// List captured flows, follow live traffic, or inspect/explain/server-replay a flow
     Flows {
+        #[command(subcommand)]
+        action: Option<FlowsAction>,
+
         /// Control API base URL; discovered from the daemon manifest when omitted
         #[arg(long)]
         api_url: Option<String>,
@@ -528,6 +538,105 @@ pub enum RulesAction {
         /// Control API base URL. Discovered from the running daemon when omitted.
         #[arg(long)]
         api_url: Option<String>,
+    },
+    /// List active temporary rule transactions on the running daemon
+    Transactions {
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Promote a temporary rule transaction to permanent rules
+    Commit {
+        /// Transaction ID to commit
+        id: String,
+
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Roll back a temporary rule transaction immediately
+    Rollback {
+        /// Transaction ID to roll back
+        id: String,
+
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum FlowsAction {
+    /// Semantically inspect a flow's HTTP bodies or WebSocket frames (GraphQL, JSON, MessagePack, CBOR, Socket.IO, etc.)
+    Inspect {
+        /// Captured flow UUID
+        id: String,
+
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dry-run active or candidate rules against a captured flow and show the before/after diff
+    Explain {
+        /// Captured flow UUID
+        id: String,
+
+        /// Optional candidate rules file (JSON/YAML); defaults to currently active daemon rules
+        #[arg(long)]
+        rules: Option<PathBuf>,
+
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install a server-replay mock rule from a captured flow's response
+    ServerReplay {
+        /// Captured flow UUID
+        id: String,
+
+        /// Auto-rollback TTL in seconds when temporary (default: 300)
+        #[arg(long, default_value_t = 300)]
+        ttl: u64,
+
+        /// Install as a permanent rule instead of a temporary TTL transaction
+        #[arg(long)]
+        permanent: bool,
+
+        /// Also match the request query string
+        #[arg(long)]
+        match_query: bool,
+
+        /// Do not restrict matching to the original HTTP method
+        #[arg(long)]
+        any_method: bool,
+
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
     },
 }
 

@@ -109,6 +109,8 @@ pub struct DaemonOptions {
     pub upstream_ca: Option<PathBuf>,
     /// Reason for disabling target certificate verification, if it was disabled.
     pub upstream_insecure: Option<String>,
+    /// Per-host mTLS client certificates in `HOST=CERT_PATH,KEY_PATH` format.
+    pub upstream_client_certs: Vec<String>,
     /// Stop the proxy after this many seconds without captured traffic. `0` (the default) means
     /// never: the proxy is only stopped by an explicit command.
     ///
@@ -158,6 +160,7 @@ impl Default for DaemonOptions {
             tls_drop: None,
             upstream_ca: None,
             upstream_insecure: None,
+            upstream_client_certs: Vec::new(),
             idle_timeout_secs: 0,
         }
     }
@@ -494,37 +497,54 @@ fn apply_startup_policy(state: &Arc<CoreState>, options: &DaemonOptions) -> Resu
         described.push("--tls-*");
     }
 
-    // Target verification is independent of both the parent proxy and the CONNECT policy: a
-    // deployment may trust an internal CA while still sending everything through a parent.
-    match (&options.upstream_ca, &options.upstream_insecure) {
-        (Some(path), _) => {
-            if !path.is_file() {
-                anyhow::bail!("--upstream-ca {} is not a readable file", path.display());
-            }
-            patch.upstream_tls = Some(relay_core_api::policy::UpstreamTlsPolicy {
-                verification: relay_core_api::policy::UpstreamTlsVerification::CustomCa {
-                    path: path.clone(),
-                },
-                ..Default::default()
-            });
-            described.push("--upstream-ca");
-        }
-        (None, Some(reason)) => {
-            if reason.trim().is_empty() {
-                anyhow::bail!(
-                    "--upstream-insecure needs a reason; refusing to disable certificate                      verification silently"
-                );
-            }
-            patch.upstream_tls = Some(relay_core_api::policy::UpstreamTlsPolicy {
-                verification: relay_core_api::policy::UpstreamTlsVerification::Insecure {
-                    reason: reason.clone(),
-                },
-                ..Default::default()
-            });
-            described.push("--upstream-insecure");
-        }
-        (None, None) => {}
+    // Target verification and per-host mTLS client certificates are independent of both the parent
+    // proxy and the CONNECT policy.
+    let mut client_certs = Vec::with_capacity(options.upstream_client_certs.len());
+    for raw in &options.upstream_client_certs {
+        client_certs.push(parse_client_cert_arg(raw)?);
     }
+
+    let mut upstream_tls: Option<relay_core_api::policy::UpstreamTlsPolicy> =
+        match (&options.upstream_ca, &options.upstream_insecure) {
+            (Some(path), _) => {
+                if !path.is_file() {
+                    anyhow::bail!("--upstream-ca {} is not a readable file", path.display());
+                }
+                described.push("--upstream-ca");
+                Some(relay_core_api::policy::UpstreamTlsPolicy {
+                    verification: relay_core_api::policy::UpstreamTlsVerification::CustomCa {
+                        path: path.clone(),
+                    },
+                    ..Default::default()
+                })
+            }
+            (None, Some(reason)) => {
+                if reason.trim().is_empty() {
+                    anyhow::bail!(
+                        "--upstream-insecure needs a reason; refusing to disable certificate \
+                     verification silently"
+                    );
+                }
+                described.push("--upstream-insecure");
+                Some(relay_core_api::policy::UpstreamTlsPolicy {
+                    verification: relay_core_api::policy::UpstreamTlsVerification::Insecure {
+                        reason: reason.clone(),
+                    },
+                    ..Default::default()
+                })
+            }
+            (None, None) => None,
+        };
+
+    if !client_certs.is_empty() {
+        described.push("--upstream-client-cert");
+        let mut policy = upstream_tls.unwrap_or_default();
+        policy.client_certs = client_certs;
+        relay_core_lib::proxy::upstream_tls::validate(&policy)
+            .map_err(|e| anyhow::anyhow!("invalid --upstream-client-cert configuration: {e}"))?;
+        upstream_tls = Some(policy);
+    }
+    patch.upstream_tls = upstream_tls;
 
     if patch.upstream.is_none() && patch.tls.is_none() && patch.upstream_tls.is_none() {
         return Ok(());
@@ -537,6 +557,41 @@ fn apply_startup_policy(state: &Arc<CoreState>, options: &DaemonOptions) -> Resu
     );
     tracing::info!(target: "relay_core_daemon", options = %described.join(" "), "startup policy configured");
     Ok(())
+}
+
+/// Parse a `--upstream-client-cert HOST=CERT_PATH,KEY_PATH` flag value.
+pub(crate) fn parse_client_cert_arg(raw: &str) -> Result<relay_core_api::policy::ClientCertRule> {
+    let Some((host, paths)) = raw.split_once('=') else {
+        anyhow::bail!("invalid --upstream-client-cert '{raw}': expected HOST=CERT_PATH,KEY_PATH");
+    };
+    let host = host.trim();
+    if host.is_empty() {
+        anyhow::bail!("invalid --upstream-client-cert '{raw}': host cannot be empty");
+    }
+    let Some((cert, key)) = paths.split_once(',') else {
+        anyhow::bail!(
+            "invalid --upstream-client-cert '{raw}': expected CERT_PATH,KEY_PATH after '='"
+        );
+    };
+    let cert_path = PathBuf::from(cert.trim());
+    let key_path = PathBuf::from(key.trim());
+    if !cert_path.is_file() {
+        anyhow::bail!(
+            "--upstream-client-cert certificate {} is not a readable file",
+            cert_path.display()
+        );
+    }
+    if !key_path.is_file() {
+        anyhow::bail!(
+            "--upstream-client-cert private key {} is not a readable file",
+            key_path.display()
+        );
+    }
+    Ok(relay_core_api::policy::ClientCertRule {
+        host: host.to_string(),
+        cert_path,
+        key_path,
+    })
 }
 
 /// Split a comma-separated option into trimmed, non-empty entries.
@@ -1243,5 +1298,25 @@ mod tests {
             "--no-web wins over --web and the config file"
         );
         assert!(!resolve_serve_webui(false, false, false));
+    }
+
+    #[test]
+    fn parse_client_cert_arg_validates_syntax_and_file_existence() {
+        assert!(parse_client_cert_arg("bad-format").is_err());
+        assert!(parse_client_cert_arg("=a.pem,b.key").is_err());
+        assert!(parse_client_cert_arg("api.internal=only-one-path").is_err());
+        assert!(parse_client_cert_arg("api.internal=/no/such/cert.pem,/no/such/key.pem").is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let cert = dir.path().join("client.pem");
+        let key = dir.path().join("client.key");
+        std::fs::write(&cert, "cert").unwrap();
+        std::fs::write(&key, "key").unwrap();
+
+        let arg = format!("*.corp.local={},{}", cert.display(), key.display());
+        let parsed = parse_client_cert_arg(&arg).expect("valid host=cert,key");
+        assert_eq!(parsed.host, "*.corp.local");
+        assert_eq!(parsed.cert_path, cert);
+        assert_eq!(parsed.key_path, key);
     }
 }

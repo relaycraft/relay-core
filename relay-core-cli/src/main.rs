@@ -161,6 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tls_drop: None,
                 upstream_ca: None,
                 upstream_insecure: None,
+                upstream_client_certs: Vec::new(),
             })
             .await?;
         }
@@ -197,6 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tls_drop,
             upstream_ca,
             upstream_insecure,
+            upstream_client_certs,
         } => {
             commands::run::execute(commands::run::RunOptions {
                 listen,
@@ -239,6 +241,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tls_drop,
                 upstream_ca,
                 upstream_insecure,
+                upstream_client_certs,
             })
             .await?;
         }
@@ -263,6 +266,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             commands::ca::execute(action)?;
         }
         Commands::Flows {
+            action,
             api_url,
             follow,
             output,
@@ -277,22 +281,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             include_connect,
             limit,
         } => {
-            commands::flows::execute(commands::flows::FlowsOptions {
-                api_url,
-                follow,
-                output,
-                filter,
-                host,
-                path,
-                method,
-                status_min,
-                status_max,
-                has_error,
-                websocket,
-                include_connect,
-                limit,
-            })
-            .await?;
+            if let Some(sub) = action {
+                commands::flows::execute_action(sub).await?;
+            } else {
+                commands::flows::execute(commands::flows::FlowsOptions {
+                    api_url,
+                    follow,
+                    output,
+                    filter,
+                    host,
+                    path,
+                    method,
+                    status_min,
+                    status_max,
+                    has_error,
+                    websocket,
+                    include_connect,
+                    limit,
+                })
+                .await?;
+            }
         }
         Commands::Metrics {
             api_url,
