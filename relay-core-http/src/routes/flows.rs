@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 pub fn router(ctx: Arc<HttpApiContext>) -> Router {
     Router::new()
+        .route("/api/v1/flows/analyze", get(analyze_flows))
         .route("/api/v1/flows/export/har", get(export_har))
         .route("/api/v1/flows/import/har", post(import_har))
         .route("/api/v1/flows", get(search_flows))
@@ -44,6 +45,35 @@ pub struct FlowQueryParams {
     pub include_connect: Option<bool>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnalyzeQueryParams {
+    pub host: Option<String>,
+    pub path_contains: Option<String>,
+    pub limit: Option<usize>,
+    pub top_n: Option<usize>,
+}
+
+/// GET /api/v1/flows/analyze — cluster and diagnose captured traffic (error rates, status buckets,
+/// top failing endpoints with path ID normalization, and p50/p95/max latencies).
+async fn analyze_flows(
+    State(ctx): State<Arc<HttpApiContext>>,
+    Query(params): Query<AnalyzeQueryParams>,
+) -> Json<relay_core_api::analysis::TrafficAnalysis> {
+    let limit = params.limit.unwrap_or(500).clamp(1, 2000);
+    let top_n = params.top_n.unwrap_or(10).clamp(1, 50);
+    let query = FlowQuery {
+        host: params.host,
+        path_contains: params.path_contains,
+        limit: Some(limit),
+        offset: Some(0),
+        ..Default::default()
+    };
+    let summaries = ctx.flows.search_flows(query).await;
+    Json(relay_core_api::analysis::analyze_flow_summaries(
+        &summaries, top_n,
+    ))
 }
 
 #[derive(Debug, Serialize)]
@@ -686,5 +716,55 @@ mod tests {
             StatusCode::NOT_FOUND,
             "a missing flow must not look like an empty trace"
         );
+    }
+
+    #[tokio::test]
+    async fn analyze_flows_route_clusters_captured_endpoints() {
+        let state = Arc::new(CoreState::new(None).await);
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut f = flow(&id);
+        if let relay_core_api::flow::Layer::Http(ref mut http) = f.layer {
+            http.response = Some(relay_core_api::flow::HttpResponse {
+                status: 200,
+                status_text: "OK".to_string(),
+                version: "HTTP/1.1".to_string(),
+                headers: vec![],
+                cookies: vec![],
+                body: None,
+                trailers: vec![],
+                timing: relay_core_api::flow::ResponseTiming {
+                    time_to_first_byte: Some(8),
+                    time_to_last_byte: Some(10),
+                    connect_time_ms: None,
+                    ssl_time_ms: None,
+                },
+                sse_events: vec![],
+                upstream_certificates: vec![],
+            });
+        }
+        state.upsert_flow(Box::new(f));
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        let ctx = Arc::new(crate::server::HttpApiContext::new(state));
+        let app = router(ctx);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/flows/analyze?limit=50&top_n=5")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("request");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(json["total_flows"], 1);
+        assert_eq!(json["status_buckets"]["2xx"], 1);
+        assert_eq!(json["hosts"][0]["host"], "example.com");
     }
 }

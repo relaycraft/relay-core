@@ -11,6 +11,7 @@ async fn handler() -> Json<Value> {
     let mut caps = vec![
         "flows",
         "har_import",
+        "traffic_analysis",
         "inspect",
         "explain_rules",
         "server_replay",
