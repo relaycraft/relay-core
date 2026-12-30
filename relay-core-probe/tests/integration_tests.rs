@@ -48,8 +48,8 @@ fn all_tool_schemas_registered() {
     let names: Vec<&str> = schemas.iter().map(|t| t.name.as_ref()).collect();
 
     // 19 traffic/policy tools + 3 lifecycle tools + 3 listener management tools +
-    // 4 Phase C semantic inspect/diff/server-replay/analyze tools + 4 temporary rule transaction tools.
-    assert_eq!(schemas.len(), 33, "registered tools: {names:?}");
+    // 5 Phase C semantic inspect/diff/server-replay/analyze/import_har tools + 4 temporary rule transaction tools.
+    assert_eq!(schemas.len(), 34, "registered tools: {names:?}");
 
     for expected in [
         "proxy_status",
@@ -65,6 +65,7 @@ fn all_tool_schemas_registered() {
         "replay_flow",
         "server_replay_flow",
         "export_har",
+        "import_har",
         "set_intercept",
         "get_pending_intercepts",
         "resume_flow",
@@ -1304,4 +1305,59 @@ async fn analyze_traffic_clusters_endpoints_errors_and_latency() {
         .expect("slowest_endpoints");
     assert_eq!(slowest[0]["path_template"], "/reports/{id}");
     assert_eq!(slowest[0]["p95_ms"], 1200);
+}
+
+#[tokio::test]
+async fn import_har_over_mcp_feeds_inspect_and_analyze_traffic() {
+    let state = Arc::new(CoreState::new(None).await);
+    let ctx = Arc::new(ProbeContext::new(state));
+
+    let har = json!({
+        "log": {
+            "version": "1.2",
+            "entries": [{
+                "startedDateTime": "2026-12-30T10:00:00Z",
+                "time": 80,
+                "request": {
+                    "method": "GET",
+                    "url": "https://shop.example.com/orders/9876",
+                    "httpVersion": "HTTP/1.1",
+                    "headers": []
+                },
+                "response": {
+                    "status": 502,
+                    "statusText": "Bad Gateway",
+                    "httpVersion": "HTTP/1.1",
+                    "headers": [{ "name": "Content-Type", "value": "application/json" }],
+                    "content": { "size": 19, "text": "{\"err\":\"upstream\"}" }
+                },
+                "timings": { "wait": 75, "receive": 5 }
+            }]
+        }
+    });
+
+    let imported = tools::import_har(&ctx, json!({ "har": har }))
+        .await
+        .expect("import_har");
+    assert_eq!(imported.structured["ok"], true);
+    assert_eq!(imported.structured["imported"], 1);
+    let flow_id = imported.structured["flow_ids"][0]
+        .as_str()
+        .expect("flow_id")
+        .to_string();
+
+    let inspected = tools::inspect_flow_body(&ctx, json!({ "id": flow_id }))
+        .await
+        .expect("inspect imported flow");
+    assert_eq!(inspected.structured["response"]["content"]["kind"], "json");
+
+    let analysis = tools::analyze_traffic(&ctx, json!({}))
+        .await
+        .expect("analyze imported traffic");
+    assert_eq!(analysis.structured["total_flows"], 1);
+    assert_eq!(analysis.structured["error_flows"], 1);
+    assert_eq!(
+        analysis.structured["top_failing_endpoints"][0]["path_template"],
+        "/orders/{id}"
+    );
 }

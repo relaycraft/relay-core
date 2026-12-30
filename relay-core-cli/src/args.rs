@@ -638,6 +638,19 @@ pub enum FlowsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Import HTTP flows from a HAR 1.2 file into the running daemon
+    Import {
+        /// Path to the .har file to import
+        file: PathBuf,
+
+        /// Control API base URL. Discovered from the running daemon when omitted.
+        #[arg(long)]
+        api_url: Option<String>,
+
+        /// Machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]

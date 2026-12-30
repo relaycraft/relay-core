@@ -1784,6 +1784,48 @@ impl CoreState {
         Ok(cleared)
     }
 
+    /// Import HTTP flows from a HAR 1.2 JSON document into memory, SQLite persistence, and the live
+    /// SSE broadcast channel.
+    ///
+    /// Waits for the flow store actor to process the final imported entry before returning so every
+    /// returned flow ID is immediately readable by `get_flow`, `inspect_flow`, `explain_rules`,
+    /// `analyze_traffic`, and `server_replay`.
+    pub async fn import_har(
+        &self,
+        har: &serde_json::Value,
+    ) -> Result<crate::services::HarImportSummary, String> {
+        let parsed = relay_core_api::har::flows_from_har_log(
+            har,
+            &relay_core_api::har::HarImportLimits::default(),
+        )?;
+
+        let mut flow_ids = Vec::with_capacity(parsed.flows.len());
+        for flow in parsed.flows {
+            let id = flow.id.to_string();
+            let broadcast_flow = flow.clone();
+            self.flow_store
+                .send(FlowStoreMessage::UpsertFlow(Box::new(flow)))
+                .await
+                .map_err(|e| format!("flow store is gone: {e}"))?;
+            let _ = self
+                .flow_broadcast_tx
+                .send(FlowUpdate::Full(Box::new(broadcast_flow)));
+            flow_ids.push(id);
+        }
+
+        // Flush the actor queue so the last imported flow is guaranteed visible on immediate read.
+        if let Some(last_id) = flow_ids.last() {
+            let _ = self.get_flow(last_id.clone()).await;
+        }
+
+        Ok(crate::services::HarImportSummary {
+            imported: flow_ids.len(),
+            skipped: parsed.skipped,
+            flow_ids,
+            warnings: parsed.warnings,
+        })
+    }
+
     pub fn redact_flow_update_for_output(&self, update: FlowUpdate) -> FlowUpdate {
         let redaction = self.current_redaction_policy();
         redact_flow_update(update, &redaction)

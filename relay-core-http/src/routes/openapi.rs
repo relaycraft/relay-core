@@ -178,6 +178,21 @@ const OPENAPI_TEMPLATE: &str = r##"{
         "responses": { "200": { "description": "HAR 1.2 archive" } }
       }
     },
+    "/api/v1/flows/import/har": {
+      "post": {
+        "tags": ["flows"],
+        "operationId": "importFlowsHar",
+        "summary": "Import HTTP flows from a HAR 1.2 JSON document into the capture store",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object" } } }
+        },
+        "responses": {
+          "201": { "description": "HarImportSummary" },
+          "400": { "description": "Invalid HAR 1.2 payload" }
+        }
+      }
+    },
     "/api/v1/flows/{id}": {
       "get": {
         "tags": ["flows"],

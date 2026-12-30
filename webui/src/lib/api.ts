@@ -64,6 +64,15 @@ export function exportFlowsHar(params: Record<string, string>): Promise<Response
   return fetch(`${BASE}/flows/export/har?${qs}`);
 }
 
+export function importFlowsHar(
+  har: unknown,
+): Promise<{ imported: number; skipped: number; flow_ids: string[]; warnings?: string[] }> {
+  return request(`${BASE}/flows/import/har`, {
+    method: 'POST',
+    body: JSON.stringify(har),
+  });
+}
+
 export function replayFlow(id: string): Promise<unknown> {
   return request(`${BASE}/flows/${encodeURIComponent(id)}/replay`, { method: 'POST' });
 }

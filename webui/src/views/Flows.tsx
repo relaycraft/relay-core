@@ -4,6 +4,7 @@ import { filterFlows, orderedFlows } from '@/lib/flowFilter';
 import { flowTargetParts } from '@/lib/flowSummary';
 import { formatDurationMs, formatFlowTime } from '@/lib/format';
 import { copyCurlForFlow, replayFlowById } from '@/lib/flowActions';
+import { importFlowsHar } from '@/lib/api';
 import { isEditingTarget } from '@/lib/editing';
 import type { FlowSummary } from '@/types/api';
 import { ROW_HEIGHT, VISIBLE_BUFFER, visibleRowRange } from '@/lib/flowWindow';
@@ -12,7 +13,27 @@ import FlowDetail from './FlowDetail';
 export default function FlowsView() {
   const [scrollTop, setScrollTop] = createSignal(0);
   const [containerHeight, setContainerHeight] = createSignal(600);
+  const [importNotice, setImportNotice] = createSignal('');
   let containerRef!: HTMLDivElement;
+  let harFileInput!: HTMLInputElement;
+
+  async function handleHarFileChange(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    setImportNotice('Importing HAR…');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await importFlowsHar(parsed);
+      setImportNotice(`Imported ${res.imported} flow(s)${res.skipped ? ` (${res.skipped} skipped)` : ''}`);
+      store.requestFlowReload();
+      setTimeout(() => setImportNotice(''), 4000);
+    } catch (err: unknown) {
+      setImportNotice(`HAR import failed: ${String(err)}`);
+    }
+  }
 
   const filteredFlows = createMemo(() =>
     filterFlows(orderedFlows(store.state.flowOrder, store.state.flows), store.state.filterText),
@@ -260,8 +281,30 @@ export default function FlowsView() {
             </div>
           </Show>
         </div>
-        <div class="h-5 flex items-center px-2 bg-surface border-t border-border text-[12px] text-text-dim/50">
-          {filteredFlows().length} flows · <span class="ml-1 opacity-60">j/k navigate · / filter · r replay · c cURL</span>
+        <div class="h-6 flex items-center justify-between px-2 bg-surface border-t border-border text-[12px] text-text-dim/60 gap-2">
+          <div class="truncate">
+            {filteredFlows().length} flows · <span class="ml-1 opacity-70">j/k navigate · / filter · r replay · c cURL</span>
+            <Show when={importNotice()}>
+              <span class="ml-2 text-accent">{importNotice()}</span>
+            </Show>
+          </div>
+          <div class="shrink-0">
+            <input
+              ref={harFileInput}
+              type="file"
+              accept=".har,.json,application/json"
+              class="hidden"
+              onChange={(e) => void handleHarFileChange(e)}
+            />
+            <button
+              type="button"
+              class="px-1.5 py-0.5 rounded text-[11px] text-accent hover:bg-accent/15 transition-colors"
+              onClick={() => harFileInput.click()}
+              title="Import HTTP flows from a HAR 1.2 archive"
+            >
+              Import HAR
+            </button>
+          </div>
         </div>
       </div>
 

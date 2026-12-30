@@ -220,6 +220,123 @@ fn a_text_body_has_no_encoding_key() {
 }
 
 #[test]
+fn har_export_and_import_round_trip_preserves_http_base64_and_timings() {
+    let mut flow = flow_with_timing(timing_with(Some(14), Some(40), Some(3), Some(9)));
+    if let Layer::Http(http) = &mut flow.layer {
+        http.request.method = "POST".to_string();
+        http.request.url = Url::parse("https://api.example.com/v1/items?page=2").unwrap();
+        http.request
+            .headers
+            .push(("content-type".to_string(), "application/json".to_string()));
+        http.request.body = Some(BodyData {
+            encoding: "utf-8".to_string(),
+            content: r#"{"name":"Ada"}"#.to_string(),
+            size: 14,
+            grpc: None,
+        });
+        http.response.as_mut().unwrap().body = Some(BodyData {
+            encoding: "base64".to_string(),
+            content: "AAEC".to_string(),
+            size: 3,
+            grpc: None,
+        });
+    }
+    flow.tags.push("custom-tag".to_string());
+
+    let exported = relay_core_api::har::flows_to_har_log(&[flow.clone()]);
+    let parsed = relay_core_api::har::flows_from_har_log(
+        &exported,
+        &relay_core_api::har::HarImportLimits::default(),
+    )
+    .expect("round-trip HAR must parse");
+
+    assert_eq!(parsed.skipped, 0);
+    assert_eq!(parsed.flows.len(), 1);
+    let imported = &parsed.flows[0];
+    assert_ne!(
+        imported.id, flow.id,
+        "imported flow must receive a fresh UUID to avoid colliding with live captures"
+    );
+    assert!(
+        imported
+            .tags
+            .iter()
+            .any(|t| t == relay_core_api::har::IMPORTED_HAR_TAG)
+    );
+    assert!(imported.tags.iter().any(|t| t == "custom-tag"));
+    assert!(imported.network.tls);
+    assert_eq!(
+        imported.network.server_host.as_deref(),
+        Some("api.example.com:443")
+    );
+
+    let Layer::Http(http) = &imported.layer else {
+        panic!("expected Http layer");
+    };
+    assert_eq!(http.request.method, "POST");
+    assert_eq!(
+        http.request.body.as_ref().unwrap().content,
+        r#"{"name":"Ada"}"#
+    );
+    let resp = http.response.as_ref().expect("response");
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body.as_ref().unwrap().encoding, "base64");
+    assert_eq!(resp.body.as_ref().unwrap().content, "AAEC");
+    assert_eq!(resp.timing.time_to_first_byte, Some(14));
+    assert_eq!(resp.timing.time_to_last_byte, Some(40));
+    assert_eq!(resp.timing.connect_time_ms, Some(3));
+    assert_eq!(resp.timing.ssl_time_ms, Some(9));
+}
+
+#[test]
+fn har_import_enforces_limits_and_skips_malformed_entries_gracefully() {
+    let har = json!({
+        "log": {
+            "version": "1.2",
+            "entries": [
+                { "request": { "method": "GET", "url": "not-a-valid-url" } },
+                {
+                    "startedDateTime": "2026-12-30T10:00:00Z",
+                    "time": 12.4,
+                    "request": {
+                        "method": "get",
+                        "url": "http://example.com/a?x=1",
+                        "httpVersion": "h2",
+                        "headers": [{ "name": "Accept", "value": "application/json" }]
+                    },
+                    "response": {
+                        "status": 200,
+                        "statusText": "OK",
+                        "httpVersion": "h2",
+                        "headers": [{ "name": "Content-Type", "value": "application/json" }],
+                        "content": { "size": 11, "text": "{\"ok\":true}" }
+                    },
+                    "timings": { "wait": 5, "receive": -1, "connect": -1, "ssl": -1 }
+                },
+                {
+                    "request": { "method": "GET", "url": "http://example.com/b" },
+                    "response": { "status": 200, "content": { "text": "second" } }
+                }
+            ]
+        }
+    });
+
+    let limits = relay_core_api::har::HarImportLimits {
+        max_entries: 1,
+        ..Default::default()
+    };
+    let parsed = relay_core_api::har::flows_from_har_log(&har, &limits).expect("parse HAR");
+    assert_eq!(parsed.flows.len(), 1);
+    assert_eq!(parsed.skipped, 2, "1 malformed + 1 over max_entries");
+    assert!(parsed.warnings.len() >= 2);
+    let Layer::Http(http) = &parsed.flows[0].layer else {
+        panic!("expected HTTP");
+    };
+    assert_eq!(http.request.version, "HTTP/2.0");
+    assert_eq!(http.request.query, vec![("x".to_string(), "1".to_string())]);
+}
+
+#[test]
 fn flows_to_har_log_wraps_entries_in_har_1_2_envelope() {
     use relay_core_api::har::flows_to_har_log;
 

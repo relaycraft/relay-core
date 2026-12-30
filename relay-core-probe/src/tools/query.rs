@@ -849,6 +849,80 @@ pub async fn export_har(ctx: &Arc<ProbeContext>, args: Value) -> Result<ToolOutc
     ok_json(&har)
 }
 
+pub fn import_har_schema() -> Tool {
+    tool(
+        ToolSpec::write(
+            "import_har",
+            "Import HTTP flows from a HAR 1.2 archive (either inline `har` JSON object or a local \
+             `path` to a .har file, capped at 20 MiB). Imported flows receive fresh UUIDs and the \
+             `imported-har` tag and are immediately available to inspect_flow_body, \
+             diff_flow_rules, analyze_traffic, and server_replay_flow.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "har":  { "type": "object", "description": "Inline HAR 1.2 JSON document ({ log: { entries: [...] } })" },
+                    "path": { "type": "string", "description": "Path to a local .har file to read and import" }
+                }
+            }),
+            false,
+            false,
+        )
+        .with_output(ack_output_schema(json!({
+            "imported": { "type": "integer", "description": "Number of flows imported" },
+            "skipped":  { "type": "integer", "description": "Number of entries skipped" },
+            "flow_ids": { "type": "array", "items": { "type": "string" } },
+            "warnings": { "type": "array", "items": { "type": "string" } }
+        }))),
+    )
+}
+
+pub async fn import_har(ctx: &Arc<ProbeContext>, args: Value) -> Result<ToolOutcome, ToolError> {
+    const MAX_HAR_FILE_BYTES: u64 = 20 * 1024 * 1024;
+
+    let har_doc: Value = if let Some(inline) = args.get("har") {
+        inline.clone()
+    } else if let Some(path_str) = args.get("path").and_then(Value::as_str) {
+        let meta = std::fs::metadata(path_str).map_err(|e| {
+            ToolError::invalid_arg(format!("could not read HAR file '{path_str}': {e}"))
+        })?;
+        if meta.len() > MAX_HAR_FILE_BYTES {
+            return Err(ToolError::invalid_arg(format!(
+                "HAR file '{path_str}' ({} bytes) exceeds 20 MiB import cap",
+                meta.len()
+            )));
+        }
+        let raw = std::fs::read_to_string(path_str).map_err(|e| {
+            ToolError::invalid_arg(format!("could not read HAR file '{path_str}': {e}"))
+        })?;
+        serde_json::from_str(&raw).map_err(|e| {
+            ToolError::invalid_arg(format!("invalid JSON in HAR file '{path_str}': {e}"))
+        })?
+    } else {
+        return Err(ToolError::invalid_arg(
+            "import_har requires either 'har' (JSON object) or 'path' (local .har file)",
+        ));
+    };
+
+    let summary = ctx
+        .flows
+        .import_har(&har_doc)
+        .await
+        .map_err(ToolError::invalid_arg)?;
+
+    ok_ack(
+        format!(
+            "Imported {} flow(s) from HAR (skipped {}).",
+            summary.imported, summary.skipped
+        ),
+        json!({
+            "imported": summary.imported,
+            "skipped": summary.skipped,
+            "flow_ids": summary.flow_ids,
+            "warnings": summary.warnings,
+        }),
+    )
+}
+
 pub fn clear_flows_schema() -> Tool {
     tool(
         ToolSpec::write(

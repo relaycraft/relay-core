@@ -296,6 +296,7 @@ async fn openapi_endpoint_serves_valid_openapi_3_1_document() {
     let paths = doc["paths"].as_object().expect("paths object");
     for required in [
         "/api/v1/openapi.json",
+        "/api/v1/flows/import/har",
         "/api/v1/flows/{id}/inspect",
         "/api/v1/flows/{id}/explain-rules",
         "/api/v1/flows/{id}/server-replay",
@@ -313,4 +314,81 @@ async fn openapi_endpoint_serves_valid_openapi_3_1_document() {
         doc["components"]["schemas"]["ClientCertRule"].is_object(),
         "OpenAPI spec should document mTLS ClientCertRule schema"
     );
+}
+
+#[tokio::test]
+async fn har_import_http_endpoint_unlocks_inspect_and_server_replay() {
+    let state = Arc::new(CoreState::new(None).await);
+    let base = start_api(state).await;
+    let client = reqwest::Client::new();
+
+    // Invalid payload -> 400
+    let bad = client
+        .post(format!("{base}/api/v1/flows/import/har"))
+        .json(&json!({ "not_har": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+
+    // Valid HAR 1.2 with GraphQL exchange -> 201
+    let har = json!({
+        "log": {
+            "version": "1.2",
+            "entries": [{
+                "startedDateTime": "2026-12-30T10:00:00Z",
+                "time": 25,
+                "request": {
+                    "method": "POST",
+                    "url": "https://api.example.com/graphql",
+                    "httpVersion": "HTTP/1.1",
+                    "headers": [{ "name": "Content-Type", "value": "application/json" }],
+                    "postData": {
+                        "mimeType": "application/json",
+                        "text": "{\"operationName\":\"Viewer\",\"query\":\"query Viewer { me { id } }\"}"
+                    }
+                },
+                "response": {
+                    "status": 200,
+                    "statusText": "OK",
+                    "httpVersion": "HTTP/1.1",
+                    "headers": [{ "name": "Content-Type", "value": "application/json" }],
+                    "content": { "size": 24, "text": "{\"data\":{\"me\":{\"id\":7}}}" }
+                },
+                "timings": { "wait": 20, "receive": 5 }
+            }]
+        }
+    });
+
+    let imported: Value = client
+        .post(format!("{base}/api/v1/flows/import/har"))
+        .json(&har)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(imported["imported"], 1);
+    let flow_id = imported["flow_ids"][0].as_str().unwrap().to_string();
+
+    // Imported flow is immediately inspectable and eligible for server-replay!
+    let inspected: Value = client
+        .get(format!("{base}/api/v1/flows/{flow_id}/inspect"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inspected["request"]["content"]["kind"], "graphql_request");
+    assert_eq!(inspected["response"]["content"]["kind"], "graphql_response");
+
+    let sr = client
+        .post(format!("{base}/api/v1/flows/{flow_id}/server-replay"))
+        .json(&json!({ "temporary": true, "ttl_secs": 60 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sr.status(), 201);
 }

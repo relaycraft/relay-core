@@ -18,7 +18,7 @@ pub use lifecycle::{lifecycle_tool_schemas, proxy_control_hint};
 pub use listeners::{list_listeners, start_listener, stop_listener};
 pub use query::{
     analyze_traffic, clear_flows, diff_flow_rules, export_har, get_flow, get_flow_rule_trace,
-    get_metrics, inspect_flow_body, replay_flow, search_flows, server_replay_flow,
+    get_metrics, import_har, inspect_flow_body, replay_flow, search_flows, server_replay_flow,
 };
 pub use rules::{
     apply_temporary_rules, commit_rule_transaction, delete_rule, get_policy,
@@ -117,6 +117,7 @@ pub fn tool_list() -> Vec<Tool> {
         query::replay_flow_schema(),
         query::server_replay_flow_schema(),
         query::export_har_schema(),
+        query::import_har_schema(),
         intercept::set_intercept_schema(),
         intercept::get_pending_intercepts_schema(),
         intercept::resume_flow_schema(),
@@ -284,6 +285,7 @@ pub async fn dispatch(
         "replay_flow" => query::replay_flow(ctx, args).await,
         "server_replay_flow" => query::server_replay_flow(ctx, args).await,
         "export_har" => query::export_har(ctx, args).await,
+        "import_har" => query::import_har(ctx, args).await,
         "set_intercept" => intercept::set_intercept(ctx, args).await,
         "get_pending_intercepts" => intercept::get_pending_intercepts(ctx).await,
         "resume_flow" => intercept::resume_flow(ctx, args).await,

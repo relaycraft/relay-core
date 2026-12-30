@@ -176,6 +176,49 @@ pub async fn execute_action(action: FlowsAction) -> Result<()> {
             }
             Ok(())
         }
+        FlowsAction::Import {
+            file,
+            api_url,
+            json,
+        } => {
+            let raw = std::fs::read_to_string(&file)
+                .with_context(|| format!("failed to read HAR file {}", file.display()))?;
+            let har: Value = serde_json::from_str(&raw)
+                .with_context(|| format!("failed to parse HAR JSON in {}", file.display()))?;
+            let daemon = resolve_daemon(api_url.as_deref()).await?;
+            let url = format!("{}/api/v1/flows/import/har", daemon.base_url);
+            let client = reqwest::Client::new();
+            let mut req = client.post(&url).json(&har);
+            if let Some(token) = daemon.token.as_deref() {
+                req = req.bearer_auth(token);
+            }
+            let val: Value = req
+                .send()
+                .await
+                .context("POST /api/v1/flows/import/har failed")?
+                .error_for_status()
+                .context("HAR import request failed")?
+                .json()
+                .await
+                .context("decode HAR import response")?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            } else {
+                let imported = val["imported"].as_u64().unwrap_or(0);
+                let skipped = val["skipped"].as_u64().unwrap_or(0);
+                println!(
+                    "Imported {imported} flow(s) from {} (skipped {skipped}).",
+                    file.display()
+                );
+                if let Some(warnings) = val["warnings"].as_array() {
+                    for w in warnings.iter().filter_map(Value::as_str).take(5) {
+                        println!("  warning: {w}");
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 }
 

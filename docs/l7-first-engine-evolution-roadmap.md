@@ -878,7 +878,7 @@ AI/MCP 是 RelayCore 的差异化 adapter，但不能替代底层协议正确性
 > Phase C 已交付：gRPC framing + `.proto` 读时解码、rule trace、codec registry、HAR 共享信封、MCP 幂等键、
 > **读时语义内容检查器**（GraphQL/JSON/MessagePack/CBOR/XML/form/multipart/gRPC/Socket.IO/hex，零热路径开销，HTTP/MCP/WebUI 三端贯通）、
 > **规则干跑 before/after mutation diff**（HTTP/MCP/WebUI TraceView）、**带 TTL 自动回滚的临时规则事务**（HTTP/MCP/WebUI RulesView）、
-> **Server-side Response Replay**（HTTP/MCP/CLI/WebUI + 线路 E2E）、**可复现 seed 抖动/概率故障/截断响应体注入**、**MCP 流量聚类诊断 `analyze_traffic`**（MCP 33 个工具）与 **`GET /api/v1/openapi.json` OpenAPI 3.1 规范端点**；Phase D 未启动。
+> **Server-side Response Replay**（HTTP/MCP/CLI/WebUI + 线路 E2E）、**HAR 1.2 导入全栈闭环**（HTTP/MCP/CLI/WebUI）、**Lazy Body SQLite 存储分表（`SCHEMA_VERSION = 3`）**、**可复现 seed 抖动/概率故障/截断响应体注入**、**MCP 流量聚类诊断 `analyze_traffic`**（MCP 34 个工具）与 **`GET /api/v1/openapi.json` OpenAPI 3.1 规范端点**；Phase D 未启动。
 > 高改造项（TUN/SOCKS/DNS、HTTP/3）维持延后，理由见 §24.11。
 
 ### Phase A — 近期架构关口（0–8 周）

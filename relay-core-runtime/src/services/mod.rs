@@ -14,7 +14,7 @@ pub mod status;
 
 pub use audit::AuditService;
 pub use flow_event::{FlowEventHub, FlowEventSink, RecordingFlowEventSink, terminal_event};
-pub use flow_read::FlowReadService;
+pub use flow_read::{FlowReadService, HarImportSummary};
 pub use intercept::InterceptService;
 pub use listeners::{
     CoreListenerService, ListenerControlError, ListenerMode, ListenerService, ListenerSpec,

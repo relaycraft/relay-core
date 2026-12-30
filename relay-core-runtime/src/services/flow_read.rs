@@ -3,6 +3,17 @@ use async_trait::async_trait;
 use relay_core_api::flow::Flow;
 use relay_core_api::inspector::{FlowInspection, InspectBudget, inspect_flow};
 use relay_core_api::modification::{FlowQuery, FlowSummary};
+use serde::{Deserialize, Serialize};
+
+/// Outcome of importing a HAR 1.2 archive into the runtime flow store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarImportSummary {
+    pub imported: usize,
+    pub skipped: usize,
+    pub flow_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
 
 #[async_trait]
 pub trait FlowReadService: Send + Sync {
@@ -24,6 +35,11 @@ pub trait FlowReadService: Send + Sync {
     async fn search_flows(&self, query: FlowQuery) -> Vec<FlowSummary>;
     /// Delete captured flows and summaries. Returns `(flows, summaries)` removed.
     async fn clear_captured_flows(&self) -> Result<(u64, u64), String>;
+
+    /// Import HTTP flows from a HAR 1.2 JSON document into the capture store.
+    async fn import_har(&self, _har: &serde_json::Value) -> Result<HarImportSummary, String> {
+        Err("HAR import is not supported by this adapter".to_string())
+    }
 
     /// Recent rule evaluations for one flow, from the runtime's bounded in-memory index.
     ///
@@ -56,5 +72,9 @@ impl FlowReadService for CoreState {
 
     async fn clear_captured_flows(&self) -> Result<(u64, u64), String> {
         CoreState::clear_captured_flows(self).await
+    }
+
+    async fn import_har(&self, har: &serde_json::Value) -> Result<HarImportSummary, String> {
+        CoreState::import_har(self, har).await
     }
 }

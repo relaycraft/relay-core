@@ -16,6 +16,7 @@ use std::sync::Arc;
 pub fn router(ctx: Arc<HttpApiContext>) -> Router {
     Router::new()
         .route("/api/v1/flows/export/har", get(export_har))
+        .route("/api/v1/flows/import/har", post(import_har))
         .route("/api/v1/flows", get(search_flows))
         .route("/api/v1/flows/{id}/har", get(get_flow_har))
         .route("/api/v1/flows/{id}/inspect", get(inspect_flow))
@@ -474,6 +475,29 @@ async fn export_har(
     }
 
     Json(entries_to_har_log(entries))
+}
+
+/// POST /api/v1/flows/import/har — import HTTP flows from a HAR 1.2 JSON document.
+async fn import_har(
+    State(ctx): State<Arc<HttpApiContext>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<
+    (
+        StatusCode,
+        Json<relay_core_runtime::services::HarImportSummary>,
+    ),
+    (StatusCode, Json<serde_json::Value>),
+> {
+    match ctx.flows.import_har(&payload).await {
+        Ok(summary) => Ok((StatusCode::CREATED, Json(summary))),
+        Err(message) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_har",
+                "message": message
+            })),
+        )),
+    }
 }
 
 #[cfg(test)]
