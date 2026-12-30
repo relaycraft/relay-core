@@ -17,8 +17,8 @@ pub use intercept::{get_pending_intercepts, resume_flow, set_intercept};
 pub use lifecycle::{lifecycle_tool_schemas, proxy_control_hint};
 pub use listeners::{list_listeners, start_listener, stop_listener};
 pub use query::{
-    clear_flows, diff_flow_rules, export_har, get_flow, get_flow_rule_trace, get_metrics,
-    inspect_flow_body, replay_flow, search_flows, server_replay_flow,
+    analyze_traffic, clear_flows, diff_flow_rules, export_har, get_flow, get_flow_rule_trace,
+    get_metrics, inspect_flow_body, replay_flow, search_flows, server_replay_flow,
 };
 pub use rules::{
     apply_temporary_rules, commit_rule_transaction, delete_rule, get_policy,
@@ -108,6 +108,7 @@ impl ToolError {
 pub fn tool_list() -> Vec<Tool> {
     let rest = vec![
         query::search_flows_schema(),
+        query::analyze_traffic_schema(),
         query::get_flow_schema(),
         query::inspect_flow_body_schema(),
         query::diff_flow_rules_schema(),
@@ -274,6 +275,7 @@ pub async fn dispatch(
 
     match name {
         "search_flows" => query::search_flows(ctx, args).await,
+        "analyze_traffic" => query::analyze_traffic(ctx, args).await,
         "get_flow" => query::get_flow(ctx, args).await,
         "inspect_flow_body" => query::inspect_flow_body(ctx, args).await,
         "diff_flow_rules" => query::diff_flow_rules(ctx, args).await,

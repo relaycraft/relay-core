@@ -48,14 +48,15 @@ fn all_tool_schemas_registered() {
     let names: Vec<&str> = schemas.iter().map(|t| t.name.as_ref()).collect();
 
     // 19 traffic/policy tools + 3 lifecycle tools + 3 listener management tools +
-    // 3 Phase C semantic inspect/diff/server-replay tools + 4 temporary rule transaction tools.
-    assert_eq!(schemas.len(), 32, "registered tools: {names:?}");
+    // 4 Phase C semantic inspect/diff/server-replay/analyze tools + 4 temporary rule transaction tools.
+    assert_eq!(schemas.len(), 33, "registered tools: {names:?}");
 
     for expected in [
         "proxy_status",
         "proxy_start",
         "proxy_stop",
         "search_flows",
+        "analyze_traffic",
         "get_flow",
         "inspect_flow_body",
         "diff_flow_rules",
@@ -833,6 +834,7 @@ fn observation_tools_are_marked_read_only() {
     for name in [
         "proxy_status",
         "search_flows",
+        "analyze_traffic",
         "get_flow",
         "inspect_flow_body",
         "diff_flow_rules",
@@ -1201,4 +1203,105 @@ async fn temporary_rule_transaction_lifecycle_over_mcp() {
             .structured["count"],
         0
     );
+}
+
+#[tokio::test]
+async fn analyze_traffic_clusters_endpoints_errors_and_latency() {
+    let state = Arc::new(CoreState::new(None).await);
+    let ctx = Arc::new(ProbeContext::new(state.clone()));
+
+    let mk = |url: &str, status: u16, start: &str, end: &str| -> relay_core_api::flow::Flow {
+        serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "start_time": start,
+            "end_time": end,
+            "network": {
+                "client_ip": "127.0.0.1",
+                "client_port": 51000,
+                "server_ip": "127.0.0.1",
+                "server_port": 443,
+                "server_host": "api.example.com",
+                "protocol": "TCP",
+                "tls": true,
+                "sni": "api.example.com",
+                "tls_version": null,
+                "alpn": null
+            },
+            "layer": {
+                "type": "Http",
+                "data": {
+                    "request": {
+                        "method": "GET",
+                        "url": url,
+                        "version": "HTTP/1.1",
+                        "headers": [],
+                        "cookies": [],
+                        "query": [],
+                        "body": null
+                    },
+                    "response": {
+                        "status": status,
+                        "status_text": "OK",
+                        "version": "HTTP/1.1",
+                        "headers": [],
+                        "cookies": [],
+                        "body": null,
+                        "timing": {
+                            "time_to_first_byte": null,
+                            "time_to_last_byte": null,
+                            "connect_time_ms": null,
+                            "ssl_time_ms": null
+                        }
+                    },
+                    "error": null
+                }
+            },
+            "tags": [],
+            "meta": {}
+        }))
+        .unwrap()
+    };
+
+    // Two failing requests to /users/{numeric_id} (cluster into one template) + one slow 200 to /reports/{uuid}
+    state.upsert_flow(Box::new(mk(
+        "https://api.example.com/users/101",
+        503,
+        "2026-12-30T00:00:00.000Z",
+        "2026-12-30T00:00:00.100Z",
+    )));
+    state.upsert_flow(Box::new(mk(
+        "https://api.example.com/users/202",
+        500,
+        "2026-12-30T00:00:01.000Z",
+        "2026-12-30T00:00:01.150Z",
+    )));
+    state.upsert_flow(Box::new(mk(
+        "https://api.example.com/reports/550e8400-e29b-41d4-a716-446655440000",
+        200,
+        "2026-12-30T00:00:02.000Z",
+        "2026-12-30T00:00:03.200Z",
+    )));
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+    let res = tools::analyze_traffic(&ctx, json!({}))
+        .await
+        .expect("analyze_traffic");
+    assert_eq!(res.structured["total_flows"], 3);
+    assert_eq!(res.structured["error_flows"], 2);
+    assert_eq!(res.structured["status_buckets"]["5xx"], 2);
+    assert_eq!(res.structured["status_buckets"]["2xx"], 1);
+
+    let top_fail = res.structured["top_failing_endpoints"]
+        .as_array()
+        .expect("top_failing_endpoints");
+    assert_eq!(top_fail.len(), 1);
+    assert_eq!(top_fail[0]["path_template"], "/users/{id}");
+    assert_eq!(top_fail[0]["error_count"], 2);
+    assert!(top_fail[0]["sample_error_flow_id"].is_string());
+
+    let slowest = res.structured["slowest_endpoints"]
+        .as_array()
+        .expect("slowest_endpoints");
+    assert_eq!(slowest[0]["path_template"], "/reports/{id}");
+    assert_eq!(slowest[0]["p95_ms"], 1200);
 }

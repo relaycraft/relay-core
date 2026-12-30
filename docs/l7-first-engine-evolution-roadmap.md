@@ -878,7 +878,7 @@ AI/MCP 是 RelayCore 的差异化 adapter，但不能替代底层协议正确性
 > Phase C 已交付：gRPC framing + `.proto` 读时解码、rule trace、codec registry、HAR 共享信封、MCP 幂等键、
 > **读时语义内容检查器**（GraphQL/JSON/MessagePack/CBOR/XML/form/multipart/gRPC/Socket.IO/hex，零热路径开销，HTTP/MCP/WebUI 三端贯通）、
 > **规则干跑 before/after mutation diff**（HTTP/MCP/WebUI TraceView）、**带 TTL 自动回滚的临时规则事务**（HTTP/MCP/WebUI RulesView）、
-> **Server-side Response Replay**（HTTP/MCP/WebUI + 线路 E2E）、**可复现 seed 抖动/概率故障/截断响应体注入**（MCP 32 个工具）与 **`GET /api/v1/openapi.json` OpenAPI 3.1 规范端点**；Phase D 未启动。
+> **Server-side Response Replay**（HTTP/MCP/CLI/WebUI + 线路 E2E）、**可复现 seed 抖动/概率故障/截断响应体注入**、**MCP 流量聚类诊断 `analyze_traffic`**（MCP 33 个工具）与 **`GET /api/v1/openapi.json` OpenAPI 3.1 规范端点**；Phase D 未启动。
 > 高改造项（TUN/SOCKS/DNS、HTTP/3）维持延后，理由见 §24.11。
 
 ### Phase A — 近期架构关口（0–8 周）
@@ -1525,7 +1525,7 @@ interceptor 在 `Flow.meta`（`#[serde(skip)]`，不进任何线路格式与存�
   均有生产者，`RuleEvaluated` 于 2026-10-28 追加）——上一行「仍无生产者」是过期记录。
 - ⬜ §24.1 仅剩 `SetTtl`（有意不实现：需要 raw socket，超出当前连接模型）。
 - ⬜ 其余线路缺陷以 §24 各小节为准；`§24.2–§24.9` 的大部分已在 2026-09/10 的提交中关闭。
-- ✅ **Reverse / 多监听已落地**（2026-12-29，决策 [`0015`](./decisions/0015-reverse-proxy-and-multi-listener.md)）：`ProxyMode::Reverse` 复用单一 HTTP/WS/规则/脚本管道，支持 preserve/rewrite `Host`、base path prefix、拒绝 `CONNECT`（405）；`CoreState` 新增 `ListenerRegistry`（`start_listener`/`stop_listener`/`list_listeners`）支持与主代理共存并同步检测端口冲突。剩余：入站 HTTPS 反代与 HTTP/CLI/MCP 管理端点。
+- ✅ **Reverse / 多监听已全栈落地**（2026-12-30，决策 [`0015`](./decisions/0015-reverse-proxy-and-multi-listener.md)）：`ProxyMode::Reverse`（含 HTTP 与 `InboundTlsConfig` AutoCa/CustomPem 入站 HTTPS TLS 终结、H1/H2 ALPN）复用单一 HTTP/WS/规则/脚本管道，支持 preserve/rewrite `Host`、base path prefix、拒绝 `CONNECT`（405）；`CoreState` 的 `ListenerRegistry` 支持与主代理共存并同步检测端口冲突，已完整暴露至 HTTP `/api/v1/listeners`、MCP `list/start/stop_listener`、CLI `listeners` 与 WebUI Settings 面板。
 - ⬜ **透明捕获**只有 Linux `REDIRECT` 手工验证；TPROXY / PF / WinDivert 无端到端用例。
 - ⬜ **请求方向 `Content-Encoding`** 有意不解码（替换体按明文发送并丢弃该头）。
 - ✅ **SSE 按序回放 / Last-Event-ID** 已做（2026-11-01，`/flows/{id}/events`）。

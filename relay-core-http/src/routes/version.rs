@@ -7,27 +7,24 @@ pub fn router() -> Router {
 }
 
 async fn handler() -> Json<Value> {
-    #[cfg(feature = "script")]
-    let caps = json!([
+    #[allow(unused_mut)]
+    let mut caps = vec![
         "flows",
+        "inspect",
+        "explain_rules",
+        "server_replay",
         "rules",
+        "rule_transactions",
         "intercepts",
         "mock",
+        "listeners",
         "metrics",
         "status",
         "events",
-        "scripts"
-    ]);
-    #[cfg(not(feature = "script"))]
-    let caps = json!([
-        "flows",
-        "rules",
-        "intercepts",
-        "mock",
-        "metrics",
-        "status",
-        "events"
-    ]);
+        "openapi",
+    ];
+    #[cfg(feature = "script")]
+    caps.push("scripts");
 
     Json(json!({
         "engine_version": env!("CARGO_PKG_VERSION"),

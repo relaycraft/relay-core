@@ -62,11 +62,12 @@ pub fn inspect_flow_body_schema() -> Tool {
     tool(
         ToolSpec::read_only(
             "inspect_flow_body",
-            "Inspect a captured HTTP flow's request and/or response body semantically at read time. \
+            "Inspect a captured HTTP flow's bodies or WebSocket frames semantically at read time. \
              Decodes GraphQL (query/mutation/subscription, operationName, variables, data/errors), \
-             JSON, XML, application/x-www-form-urlencoded, multipart/form-data (parts with name, \
-             filename, content_type, preview), gRPC framing/protobuf, text, or bounded hex/base64 \
-             binary. Never modifies the stored capture and enforces size/part budgets.",
+             JSON, MessagePack, CBOR, XML, application/x-www-form-urlencoded, multipart/form-data \
+             (parts with name, filename, content_type, preview), gRPC framing/protobuf, Socket.IO \
+             WebSocket frames, text, or bounded hex/base64 binary. Never modifies the stored \
+             capture and enforces size/part budgets.",
             json!({
                 "type": "object",
                 "required": ["id"],
@@ -532,6 +533,266 @@ pub async fn server_replay_flow(
             }),
         )
     }
+}
+
+pub fn analyze_traffic_schema() -> Tool {
+    tool(
+        ToolSpec::read_only(
+            "analyze_traffic",
+            "Cluster and diagnose captured traffic in one call: summarizes error rates, status \
+             code buckets, top failing endpoints (with path ID normalization), and slowest \
+             endpoints with p50/p95/max latency plus sample flow IDs for drill-down.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "host":          { "type": "string", "description": "Optional hostname substring filter" },
+                    "path_contains": { "type": "string", "description": "Optional URL path substring filter" },
+                    "limit":         { "type": "integer", "description": "Max recent flows to analyze (default 500, max 2000)" },
+                    "top_n":         { "type": "integer", "description": "Max failing/slow endpoints to return (default 10, max 50)" }
+                }
+            }),
+        )
+        .with_output(json!({
+            "type": "object",
+            "properties": {
+                "total_flows": { "type": "integer" },
+                "error_flows": { "type": "integer" },
+                "error_rate":  { "type": "number" },
+                "status_buckets": { "type": "object" },
+                "hosts": { "type": "array", "items": { "type": "object" } },
+                "top_failing_endpoints": { "type": "array", "items": { "type": "object" } },
+                "slowest_endpoints": { "type": "array", "items": { "type": "object" } }
+            },
+            "required": [
+                "total_flows",
+                "error_flows",
+                "error_rate",
+                "status_buckets",
+                "hosts",
+                "top_failing_endpoints",
+                "slowest_endpoints"
+            ]
+        })),
+    )
+}
+
+pub async fn analyze_traffic(
+    ctx: &Arc<ProbeContext>,
+    args: Value,
+) -> Result<ToolOutcome, ToolError> {
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(1, 2000))
+        .unwrap_or(500);
+    let top_n = args
+        .get("top_n")
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(1, 50))
+        .unwrap_or(10);
+
+    let query = FlowQuery {
+        host: args.get("host").and_then(Value::as_str).map(str::to_string),
+        path_contains: args
+            .get("path_contains")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        limit: Some(limit),
+        offset: Some(0),
+        ..Default::default()
+    };
+
+    let summaries = ctx.flows.search_flows(query).await;
+    let total_flows = summaries.len();
+    let mut error_flows = 0usize;
+    let mut b2xx = 0usize;
+    let mut b3xx = 0usize;
+    let mut b4xx = 0usize;
+    let mut b5xx = 0usize;
+    let mut b_none = 0usize;
+
+    struct EndpointAgg {
+        method: String,
+        host: String,
+        path_template: String,
+        count: usize,
+        errors: usize,
+        durations: Vec<u64>,
+        status_counts: std::collections::BTreeMap<String, usize>,
+        sample_flow_id: String,
+        sample_error_flow_id: Option<String>,
+    }
+
+    let mut endpoints: std::collections::HashMap<(String, String, String), EndpointAgg> =
+        std::collections::HashMap::new();
+    let mut hosts: std::collections::BTreeMap<String, (usize, usize)> =
+        std::collections::BTreeMap::new();
+
+    for flow in &summaries {
+        let is_err = flow.has_error || flow.status.is_some_and(|s| s >= 500);
+        if is_err {
+            error_flows += 1;
+        }
+        match flow.status {
+            Some(200..=299) => b2xx += 1,
+            Some(300..=399) => b3xx += 1,
+            Some(400..=499) => b4xx += 1,
+            Some(500..=599) => b5xx += 1,
+            _ => b_none += 1,
+        }
+
+        let host_entry = hosts.entry(flow.host.clone()).or_insert((0, 0));
+        host_entry.0 += 1;
+        if is_err {
+            host_entry.1 += 1;
+        }
+
+        let norm_path = normalize_endpoint_path(&flow.path);
+        let key = (flow.method.clone(), flow.host.clone(), norm_path.clone());
+        let agg = endpoints.entry(key).or_insert_with(|| EndpointAgg {
+            method: flow.method.clone(),
+            host: flow.host.clone(),
+            path_template: norm_path,
+            count: 0,
+            errors: 0,
+            durations: Vec::new(),
+            status_counts: std::collections::BTreeMap::new(),
+            sample_flow_id: flow.id.clone(),
+            sample_error_flow_id: None,
+        });
+        agg.count += 1;
+        if is_err {
+            agg.errors += 1;
+            if agg.sample_error_flow_id.is_none() {
+                agg.sample_error_flow_id = Some(flow.id.clone());
+            }
+        }
+        if let Some(ms) = flow.duration_ms {
+            agg.durations.push(ms);
+        }
+        let status_key = flow
+            .status
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "none".to_string());
+        *agg.status_counts.entry(status_key).or_insert(0) += 1;
+    }
+
+    let to_endpoint_json = |agg: &EndpointAgg| -> Value {
+        let mut sorted = agg.durations.clone();
+        sorted.sort_unstable();
+        let p50 = percentile_ms(&sorted, 50);
+        let p95 = percentile_ms(&sorted, 95);
+        let max_ms = sorted.last().copied();
+        let rate = if agg.count == 0 {
+            0.0
+        } else {
+            (agg.errors as f64 / agg.count as f64 * 10000.0).round() / 10000.0
+        };
+        json!({
+            "method": agg.method,
+            "host": agg.host,
+            "path_template": agg.path_template,
+            "count": agg.count,
+            "error_count": agg.errors,
+            "error_rate": rate,
+            "p50_ms": p50,
+            "p95_ms": p95,
+            "max_ms": max_ms,
+            "status_counts": agg.status_counts,
+            "sample_flow_id": agg.sample_flow_id,
+            "sample_error_flow_id": agg.sample_error_flow_id,
+        })
+    };
+
+    let mut failing: Vec<&EndpointAgg> = endpoints.values().filter(|e| e.errors > 0).collect();
+    failing.sort_by(|a, b| b.errors.cmp(&a.errors).then_with(|| b.count.cmp(&a.count)));
+    let top_failing: Vec<Value> = failing
+        .into_iter()
+        .take(top_n)
+        .map(to_endpoint_json)
+        .collect();
+
+    let mut slowest: Vec<(&EndpointAgg, u64)> = endpoints
+        .values()
+        .filter_map(|e| {
+            let mut sorted = e.durations.clone();
+            sorted.sort_unstable();
+            percentile_ms(&sorted, 95).map(|p95| (e, p95))
+        })
+        .collect();
+    slowest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.count.cmp(&a.0.count)));
+    let slowest_endpoints: Vec<Value> = slowest
+        .into_iter()
+        .take(top_n)
+        .map(|(e, _)| to_endpoint_json(e))
+        .collect();
+
+    let host_list: Vec<Value> = hosts
+        .into_iter()
+        .map(|(host, (count, errors))| {
+            json!({
+                "host": host,
+                "count": count,
+                "error_count": errors,
+            })
+        })
+        .collect();
+
+    let error_rate = if total_flows == 0 {
+        0.0
+    } else {
+        (error_flows as f64 / total_flows as f64 * 10000.0).round() / 10000.0
+    };
+
+    ok_json(&json!({
+        "total_flows": total_flows,
+        "error_flows": error_flows,
+        "error_rate": error_rate,
+        "status_buckets": {
+            "2xx": b2xx,
+            "3xx": b3xx,
+            "4xx": b4xx,
+            "5xx": b5xx,
+            "no_status": b_none
+        },
+        "hosts": host_list,
+        "top_failing_endpoints": top_failing,
+        "slowest_endpoints": slowest_endpoints
+    }))
+}
+
+/// Normalize numeric and UUID path segments into `{id}` so endpoints cluster cleanly.
+fn normalize_endpoint_path(path: &str) -> String {
+    let base = path.split('?').next().unwrap_or(path);
+    if base.is_empty() || base == "/" {
+        return "/".to_string();
+    }
+    let normalized: Vec<&str> = base
+        .split('/')
+        .map(|seg| {
+            if seg.is_empty() {
+                ""
+            } else if seg.bytes().all(|b| b.is_ascii_digit())
+                || (seg.len() == 36
+                    && seg.chars().filter(|&c| c == '-').count() == 4
+                    && seg.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+                || (seg.len() >= 16 && seg.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                "{id}"
+            } else {
+                seg
+            }
+        })
+        .collect();
+    normalized.join("/")
+}
+
+fn percentile_ms(sorted: &[u64], pct: usize) -> Option<u64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let idx = (sorted.len().saturating_sub(1) * pct).div_ceil(100);
+    sorted.get(idx.min(sorted.len() - 1)).copied()
 }
 
 pub fn export_har_schema() -> Tool {
