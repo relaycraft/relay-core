@@ -32,9 +32,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cert_path = PathBuf::from(env::var("TLS_CERT").expect("TLS_CERT env var is required"));
     let key_path = PathBuf::from(env::var("TLS_KEY").expect("TLS_KEY env var is required"));
 
-    let server_config = load_custom_pem_server_config(&cert_path, &key_path)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let acceptor = TlsAcceptor::from(server_config);
+    let mut server_config = (*load_custom_pem_server_config(&cert_path, &key_path)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?)
+    .clone();
+    if let Ok(alpn) = env::var("TLS_ALPN") {
+        let protos: Vec<Vec<u8>> = alpn
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.as_bytes().to_vec())
+            .collect();
+        if !protos.is_empty() {
+            server_config.alpn_protocols = protos;
+        }
+    }
+    let acceptor = TlsAcceptor::from(Arc::new(server_config));
 
     let payloads: Arc<Vec<Bytes>> = Arc::new(
         (0..=MAX_BODY_KB)

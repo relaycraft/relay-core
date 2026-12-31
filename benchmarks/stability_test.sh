@@ -44,12 +44,14 @@ DURATION_HOURS="${DURATION_HOURS:-2}"
 # invocations use hours and the report quotes them.
 DURATION_MINUTES=""
 CONNECTIONS=100
+TLS_MODE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --duration) DURATION_HOURS="${2:-2}"; shift 2 ;;
     --minutes) DURATION_MINUTES="${2:-}"; shift 2 ;;
     --connections) CONNECTIONS="${2:-100}"; shift 2 ;;
+    --tls) TLS_MODE=1; shift ;;
     -h|--help)
       cat <<'EOF'
 Usage: ./benchmarks/stability_test.sh [options]
@@ -58,6 +60,7 @@ Options:
   --duration <hours>      Soak length in hours (default 2; the historical form)
   --minutes <minutes>     Soak length in minutes, for a CI-sized run
   --connections <n>       Concurrent load connections (default 100)
+  --tls                   Run HTTPS MITM soak against bench_tls_echo (--upstream-ca)
   -h, --help              Show this help
 
 Reads the proxy's RSS from /proc, so this runs on Linux. A run whose upstream fell back to
@@ -78,8 +81,14 @@ else
   DURATION_LABEL="${DURATION_HOURS}h"
 fi
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
-OUT_FILE="$RESULTS_DIR/stability_${TIMESTAMP}.csv"
-OUT_SUMMARY="$RESULTS_DIR/stability_${TIMESTAMP}.md"
+REPORT_PREFIX="stability_${TIMESTAMP}"
+MODE_LABEL="Plaintext HTTP/1.1"
+if [[ "$TLS_MODE" -eq 1 ]]; then
+  REPORT_PREFIX="stability_tls_${TIMESTAMP}"
+  MODE_LABEL="TLS MITM (CONNECT + --upstream-ca)"
+fi
+OUT_FILE="$RESULTS_DIR/${REPORT_PREFIX}.csv"
+OUT_SUMMARY="$RESULTS_DIR/${REPORT_PREFIX}.md"
 
 GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 info() { echo -e "  ${YELLOW}->${NC} $*"; }
@@ -103,7 +112,7 @@ if ! has_tool oha; then
   exit 1
 fi
 
-info "Stability test: ${DURATION_LABEL} duration"
+info "Stability test: ${DURATION_LABEL} duration (${MODE_LABEL})"
 
 cd "$REPO_ROOT"
 
@@ -156,7 +165,61 @@ trap cleanup EXIT
 # same reason. Falling back to Python is allowed but said out loud, because a result that describes
 # something else must not look like a result about the proxy.
 UPSTREAM_BIN="${UPSTREAM_BIN:-$UPSTREAM_BIN_DEFAULT}"
-if [[ -x "$UPSTREAM_BIN" ]]; then
+TLS_UPSTREAM_BIN="${TLS_UPSTREAM_BIN:-$TARGET_DIR/release/examples/bench_tls_echo}"
+TLS_ECHO_CA="$SCRIPT_DIR/.tls/echo-ca.pem"
+TLS_ECHO_CA_KEY="$SCRIPT_DIR/.tls/echo-ca-key.pem"
+TLS_ECHO_CERT="$SCRIPT_DIR/.tls/echo-cert.pem"
+TLS_ECHO_KEY="$SCRIPT_DIR/.tls/echo-key.pem"
+
+if [[ "$TLS_MODE" -eq 1 ]]; then
+  mkdir -p "$SCRIPT_DIR/.tls"
+  need_cert=0
+  if [[ ! -f "$TLS_ECHO_CA" || ! -f "$TLS_ECHO_CERT" || ! -f "$TLS_ECHO_KEY" ]]; then
+    need_cert=1
+  elif ! openssl x509 -in "$TLS_ECHO_CERT" -noout -text 2>/dev/null | grep -q "IP Address:127.0.0.1"; then
+    need_cert=1
+  elif ! openssl verify -CAfile "$TLS_ECHO_CA" "$TLS_ECHO_CERT" >/dev/null 2>&1; then
+    need_cert=1
+  fi
+  if [[ "$need_cert" -eq 1 ]]; then
+    info "Generating benchmark TLS CA + leaf cert (SAN: IP:127.0.0.1, DNS:localhost) for echo server..."
+    csr="$SCRIPT_DIR/.tls/echo.csr"
+    ext="$SCRIPT_DIR/.tls/echo-leaf.ext"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+      -keyout "$TLS_ECHO_CA_KEY" -out "$TLS_ECHO_CA" -days 365 -nodes \
+      -subj "/CN=RelayCore Bench Upstream CA" \
+      -addext "basicConstraints=critical,CA:TRUE" \
+      -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+      -keyout "$TLS_ECHO_KEY" -out "$csr" -nodes \
+      -subj "/CN=localhost" 2>/dev/null
+    cat >"$ext" <<'EXT'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=serverAuth
+subjectAltName=IP:127.0.0.1,DNS:localhost
+EXT
+    openssl x509 -req -in "$csr" -CA "$TLS_ECHO_CA" -CAkey "$TLS_ECHO_CA_KEY" \
+      -CAcreateserial -out "$TLS_ECHO_CERT" -days 365 -extfile "$ext" 2>/dev/null
+    rm -f "$csr" "$ext" "$SCRIPT_DIR/.tls/echo-ca.srl"
+  fi
+
+  if [[ ! -x "$TLS_UPSTREAM_BIN" ]]; then
+    info "Building Rust TLS echo server (bench_tls_echo)..."
+    cargo build --release --package relay-core-lib --example bench_tls_echo --quiet 2>/dev/null || true
+  fi
+  if [[ -x "$TLS_UPSTREAM_BIN" ]]; then
+    info "Starting the Rust TLS echo server (bench_tls_echo)"
+    PORT="$TARGET_PORT" TLS_CERT="$TLS_ECHO_CERT" TLS_KEY="$TLS_ECHO_KEY" \
+      "$TLS_UPSTREAM_BIN" >/tmp/stability_target.log 2>&1 &
+    UPSTREAM_DESCRIPTION="rust TLS (bench_tls_echo, verified via --upstream-ca)"
+  else
+    info "Falling back to the Python TLS upstream: this run measures the upstream ceiling, not the proxy"
+    PORT="$TARGET_PORT" TLS_PORT="$TARGET_PORT" TLS_CERT="$TLS_ECHO_CERT" TLS_KEY="$TLS_ECHO_KEY" \
+      python3 "$SCRIPT_DIR/echo_server.py" >/tmp/stability_target.log 2>&1 &
+    UPSTREAM_DESCRIPTION="python TLS (saturates near 2.7k req/s — the run is upstream-bound)"
+  fi
+elif [[ -x "$UPSTREAM_BIN" ]]; then
   info "Starting the Rust echo server (the proxy is what is under test)"
   PORT="$TARGET_PORT" "$UPSTREAM_BIN" >/tmp/stability_target.log 2>&1 &
   UPSTREAM_DESCRIPTION="rust (native, ~100k req/s direct)"
@@ -182,9 +245,14 @@ sleep 0.5
 # ── Start proxy ─────────────────────────────────────────────────────
 
 info "Starting relay-core proxy..."
+PROXY_EXTRA_ARGS=()
+if [[ "$TLS_MODE" -eq 1 ]]; then
+  PROXY_EXTRA_ARGS+=(--upstream-ca "$TLS_ECHO_CA")
+fi
 "$PROXY_BIN" run \
   --listen "127.0.0.1:$PROXY_PORT" \
   --ca-cert "$CA_CERT" --ca-key "$CA_KEY" \
+  "${PROXY_EXTRA_ARGS[@]}" \
   >/tmp/stability_proxy.log 2>&1 &
 PROXY_PID=$!
 sleep 1.5
@@ -243,14 +311,22 @@ PANIC_COUNT=0
 SAMPLE_INTERVAL=60
 LAST_SAMPLE=0
 
+LOAD_SCHEME="http"
+OHA_TLS_FLAGS=()
+if [[ "$TLS_MODE" -eq 1 ]]; then
+  LOAD_SCHEME="https"
+  OHA_TLS_FLAGS+=(--insecure)
+fi
+
 # Start load in background
 (
   while true; do
     case "$LOAD_TOOL" in
       oha)
-        oha -z 60 -c "$CONNECTIONS" --no-tui \
+        env -u NO_COLOR oha -z 60 -c "$CONNECTIONS" --no-tui \
+          "${OHA_TLS_FLAGS[@]}" \
           -x "http://127.0.0.1:$PROXY_PORT" \
-          "http://127.0.0.1:$TARGET_PORT/payload/1" \
+          "${LOAD_SCHEME}://127.0.0.1:$TARGET_PORT/payload/1" \
           >/dev/null 2>&1 || true
         ;;
     esac
@@ -322,6 +398,7 @@ if [[ -f "$OUT_FILE" ]]; then
     cat > "$OUT_SUMMARY" <<EOF
 # Stability Test Report ($TIMESTAMP)
 
+- **Mode**: ${MODE_LABEL}
 - **Duration**: ${ELAPSED_TOTAL}s (target: ${DURATION_LABEL})
 - **Upstream**: ${UPSTREAM_DESCRIPTION}
 - **Samples**: $(data_rows)
@@ -347,6 +424,7 @@ EOF
   cat > "$OUT_SUMMARY" <<EOF
 # Stability Test Report ($TIMESTAMP)
 
+- **Mode**: ${MODE_LABEL}
 - **Duration**: ${ELAPSED_TOTAL}s (target: ${DURATION_LABEL})
 - **Upstream**: ${UPSTREAM_DESCRIPTION}
 - **Panics**: ${PANIC_COUNT}

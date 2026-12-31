@@ -93,6 +93,7 @@ DURATION=60
 RUNS=5
 WARMUP_RUNS=3
 TLS_MODE=0
+PROTOCOL_PROFILE="h1"
 # Upstream implementation: "rust" (fast, plaintext only) or "python" (slow, supports --tls).
 UPSTREAM="${UPSTREAM:-rust}"
 REPORT_VERSION=""
@@ -141,6 +142,9 @@ Options:
   --warmup-runs <n>      Warmup rounds before measurement (default: 3)
   --baseline <json>      Compare S1 against a previous JSON report (warn only)
   --version <semver>     Label release reports (use target release, e.g. 0.8.2)
+  --tls                  Benchmark HTTPS MITM path (defaults to --http1 for apples-to-apples H1 comparison)
+  --http1                Force HTTP/1.1 on both legs (default)
+  --http2                Force HTTP/2 (ALPN h2) on both legs (requires --tls)
   --strict               Exit non-zero on DoD failure or >10% regression
   -h, --help             Show this help
 
@@ -199,6 +203,14 @@ while [[ $# -gt 0 ]]; do
       TLS_MODE=1
       shift
       ;;
+    --http1)
+      PROTOCOL_PROFILE="h1"
+      shift
+      ;;
+    --http2)
+      PROTOCOL_PROFILE="h2"
+      shift
+      ;;
     --ramp)
       MODE="ramp"
       shift
@@ -218,6 +230,31 @@ done
 if ! [[ "$DURATION" =~ ^[0-9]+$ ]] || [[ "$DURATION" -le 0 ]]; then
   echo "Invalid duration: $DURATION"
   exit 2
+fi
+
+if [[ "$TLS_MODE" -eq 0 && "$PROTOCOL_PROFILE" == "h2" ]]; then
+  echo "Invalid option: --http2 requires --tls (plaintext upstream only speaks HTTP/1.1)"
+  exit 2
+fi
+
+if [[ "$TLS_MODE" -eq 0 ]]; then
+  PROTO_LABEL="Plaintext HTTP/1.1"
+  CLIENT_PROXY_PROTO="HTTP/1.1 (forward proxy, no CONNECT)"
+  PROXY_UPSTREAM_PROTO="HTTP/1.1 (plaintext)"
+  OHA_HTTP_VER="1.1"
+  UPSTREAM_ALPN="none"
+elif [[ "$PROTOCOL_PROFILE" == "h2" ]]; then
+  PROTO_LABEL="TLS H2 (MITM)"
+  CLIENT_PROXY_PROTO="HTTP/1.1 CONNECT -> TLS (ALPN h2, HTTP/2)"
+  PROXY_UPSTREAM_PROTO="TLS (ALPN h2, HTTP/2, verified via --upstream-ca)"
+  OHA_HTTP_VER="2"
+  UPSTREAM_ALPN="h2"
+else
+  PROTO_LABEL="TLS H1 (MITM)"
+  CLIENT_PROXY_PROTO="HTTP/1.1 CONNECT -> TLS (ALPN http/1.1, HTTP/1.1)"
+  PROXY_UPSTREAM_PROTO="TLS (ALPN http/1.1, HTTP/1.1, verified via --upstream-ca)"
+  OHA_HTTP_VER="1.1"
+  UPSTREAM_ALPN="http/1.1"
 fi
 
 mkdir -p "$RESULTS_DIR"
@@ -359,7 +396,7 @@ EXT
       rm -f "$csr" "$ext" "$SCRIPT_DIR/.tls/echo-ca.srl"
     fi
     if [[ "$UPSTREAM" == "rust" && -x "$TLS_UPSTREAM_BIN" ]]; then
-      PORT="$TARGET_PORT" TLS_CERT="$TLS_ECHO_CERT" TLS_KEY="$TLS_ECHO_KEY" \
+      PORT="$TARGET_PORT" TLS_CERT="$TLS_ECHO_CERT" TLS_KEY="$TLS_ECHO_KEY" TLS_ALPN="$UPSTREAM_ALPN" \
         "$TLS_UPSTREAM_BIN" >/tmp/relay_bench_target.log 2>&1 &
     else
       if [[ "$UPSTREAM" == "rust" ]]; then
@@ -686,13 +723,14 @@ run_load() {
   local errors=""
   local tool_raw=""
 
-  info "[$scenario] oha ${DURATION}s, ${CONNECTIONS} connections, payload ${payload_kb}KB${tls_label}" >&2
+  info "[$scenario] oha ${DURATION}s, ${CONNECTIONS} connections, payload ${payload_kb}KB (${PROTO_LABEL})" >&2
   # oha 1.14 rejects NO_COLOR=1 (expects true/false); unset before invoking.
   # NOTE: oha failures are deliberately NOT masked with `|| echo "{}"` — that turned a totally
   # failed run into a silent 0 req/s entry that still produced a "valid" report.
   if ! tool_raw=$(env -u NO_COLOR oha \
     -z "${DURATION}s" \
     -c "$CONNECTIONS" \
+    --http-version "$OHA_HTTP_VER" \
     --no-tui \
     --output-format json \
     $oha_tls_flag \
@@ -1129,16 +1167,22 @@ EOF
   local repro_tls_flag=""
   local tls_json_bool="false"
   if [[ "$TLS_MODE" -eq 1 ]]; then
-    report_prefix="release_tls_v${CRATE_VER}_${TIMESTAMP}"
-    mode_desc="release TLS MITM (${WARMUP_RUNS} warmup + ${RUNS} measurement rounds, ${DURATION}s each)"
-    repro_tls_flag=" --tls"
+    if [[ "$PROTOCOL_PROFILE" == "h2" ]]; then
+      report_prefix="release_tls_h2_v${CRATE_VER}_${TIMESTAMP}"
+      mode_desc="release TLS H2 MITM (${WARMUP_RUNS} warmup + ${RUNS} measurement rounds, ${DURATION}s each)"
+      repro_tls_flag=" --tls --http2"
+    else
+      report_prefix="release_tls_v${CRATE_VER}_${TIMESTAMP}"
+      mode_desc="release TLS H1 MITM (${WARMUP_RUNS} warmup + ${RUNS} measurement rounds, ${DURATION}s each)"
+      repro_tls_flag=" --tls --http1"
+    fi
     tls_json_bool="true"
   fi
   local OUT_MD="$RESULTS_DIR/${report_prefix}.md"
   local OUT_JSON="$RESULTS_DIR/${report_prefix}.json"
 
   cat >"$OUT_MD" <<REPORT
-## RelayCore v${CRATE_VER} — Release Performance Report$([[ "$TLS_MODE" -eq 1 ]] && echo " (TLS MITM)")
+## RelayCore v${CRATE_VER} — Release Performance Report (${PROTO_LABEL})
 
 - **Date**: ${DATE_UTC}
 - **Commit**: \`${COMMIT}\`
@@ -1153,7 +1197,10 @@ EOF
 | RAM | ${RAM_GB} GB |
 | Rust | ${RUSTC_VER} |
 | Load tool | ${TOOL_VER} |
-| Upstream | ${UPSTREAM}$([[ "$TLS_MODE" -eq 1 ]] && echo " (TLS, verified via --upstream-ca)") |
+| Protocol profile | ${PROTO_LABEL} |
+| Client -> Proxy | ${CLIENT_PROXY_PROTO} |
+| Proxy -> Upstream | ${PROXY_UPSTREAM_PROTO} |
+| Upstream | ${UPSTREAM}$([[ "$TLS_MODE" -eq 1 ]] && echo " (TLS, ALPN ${UPSTREAM_ALPN}, verified via --upstream-ca)") |
 | Connections | ${CONNECTIONS} |
 | Memory metric | ${MEMORY_METRIC}${MEMORY_METRIC_NOTE} |
 
@@ -1201,6 +1248,13 @@ REPORT
 {
   "report_type": "release",
   "tls_mitm": ${tls_json_bool},
+  "protocol": {
+    "profile": "${PROTO_LABEL}",
+    "http_version": "${OHA_HTTP_VER}",
+    "client_to_proxy": "${CLIENT_PROXY_PROTO}",
+    "proxy_to_upstream": "${PROXY_UPSTREAM_PROTO}",
+    "upstream_alpn": "${UPSTREAM_ALPN}"
+  },
   "version": "${CRATE_VER}",
   "commit": "${COMMIT}",
   "timestamp": "${DATE_UTC}",
@@ -1609,11 +1663,14 @@ COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo "unknow
 DATE_UTC="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
 cat >"$OUT_MD" <<REPORT
-# relay-core Benchmark Report
+# relay-core Benchmark Report (${PROTO_LABEL})
 
 - **Date**: ${DATE_UTC}
 - **Commit**: ${COMMIT}
 - **Mode**: ${MODE}
+- **Protocol profile**: ${PROTO_LABEL}
+- **Client -> Proxy**: ${CLIENT_PROXY_PROTO}
+- **Proxy -> Upstream**: ${PROXY_UPSTREAM_PROTO}
 - **Duration**: ${DURATION}s per scenario
 - **Load tool**: ${TOOL}
 - **Baseline**: ${BASELINE_NOTE}
@@ -1651,6 +1708,13 @@ cat >"$OUT_JSON" <<JSON
   "timestamp": "${DATE_UTC}",
   "commit": "${COMMIT}",
   "mode": "${MODE}",
+  "protocol": {
+    "profile": "${PROTO_LABEL}",
+    "http_version": "${OHA_HTTP_VER}",
+    "client_to_proxy": "${CLIENT_PROXY_PROTO}",
+    "proxy_to_upstream": "${PROXY_UPSTREAM_PROTO}",
+    "upstream_alpn": "${UPSTREAM_ALPN}"
+  },
   "duration_seconds": ${DURATION},
   "tool": "${TOOL}",
   "metrics": {
