@@ -140,6 +140,7 @@ impl ScriptMetrics {
 pub struct ScriptInterceptor {
     engines: Vec<RwLock<Option<Box<dyn ScriptEngineTrait>>>>,
     has_script: AtomicBool,
+    unavailable_reason: Option<String>,
     pub metrics: ScriptMetrics,
     env_allow: RwLock<HashSet<String>>,
     fetch_config: RwLock<deno_engine::ScriptFetchConfig>,
@@ -148,6 +149,26 @@ pub struct ScriptInterceptor {
 impl ScriptInterceptor {
     pub async fn new() -> Result<Self, BoxError> {
         Self::new_with_env(HashSet::new()).await
+    }
+
+    /// Construct a degraded interceptor when V8 / script engine initialization fails.
+    ///
+    /// Keeps the host daemon alive and forwarding traffic while reporting a structured error
+    /// whenever a caller attempts to load a script.
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            engines: Vec::new(),
+            has_script: AtomicBool::new(false),
+            unavailable_reason: Some(reason.into()),
+            metrics: ScriptMetrics::default(),
+            env_allow: RwLock::new(HashSet::new()),
+            fetch_config: RwLock::new(deno_engine::ScriptFetchConfig::default()),
+        }
+    }
+
+    /// Returns the reason the script engine is unavailable, if running in degraded mode.
+    pub fn unavailable_reason(&self) -> Option<&str> {
+        self.unavailable_reason.as_deref()
     }
 
     pub async fn new_with_env(env_allow: HashSet<String>) -> Result<Self, BoxError> {
@@ -171,6 +192,7 @@ impl ScriptInterceptor {
         Ok(Self {
             engines,
             has_script: AtomicBool::new(false),
+            unavailable_reason: None,
             metrics: ScriptMetrics::default(),
             env_allow: RwLock::new(env_allow),
             fetch_config: RwLock::new(fetch_config),
@@ -209,6 +231,9 @@ impl ScriptInterceptor {
     }
 
     pub async fn load_script(&self, script: &str) -> Result<(), BoxError> {
+        if let Some(reason) = &self.unavailable_reason {
+            return Err(format!("script engine unavailable: {reason}").into());
+        }
         // Load script into ALL engines to keep them consistent.
         let pool_size = self.engines.len();
         let mut new_engines = Vec::with_capacity(pool_size);

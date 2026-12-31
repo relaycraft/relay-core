@@ -398,9 +398,16 @@ impl CoreState {
         let (audit_broadcast_tx, _) = broadcast::channel(256);
 
         #[cfg(feature = "script")]
-        let script_interceptor = ScriptInterceptor::new()
-            .await
-            .expect("Failed to initialize ScriptInterceptor");
+        let script_interceptor = match ScriptInterceptor::new().await {
+            Ok(interceptor) => interceptor,
+            Err(e) => {
+                tracing::error!(
+                    "Failed to initialize ScriptInterceptor (continuing with scripting disabled): {}",
+                    e
+                );
+                ScriptInterceptor::unavailable(e.to_string())
+            }
+        };
         let state = Self {
             flow_store: flow_tx,
             intercept_broker: intercept_tx,

@@ -1658,3 +1658,42 @@ async fn load_script_from_records_audit_event() {
         "a failed reload keeps the script that is still running"
     );
 }
+
+#[cfg(feature = "script")]
+#[tokio::test]
+async fn unavailable_script_engine_isolates_fault_without_crashing_runtime() {
+    use relay_core_lib::interceptor::Interceptor;
+
+    let mut state = CoreState::new(None).await;
+    state.script_interceptor = Arc::new(ScriptInterceptor::unavailable(
+        "simulated V8 init failure (Ubuntu 26.04)",
+    ));
+
+    // Loading a script reports a structured error and records a Failed audit event.
+    let err = state
+        .load_script_from(
+            AuditActor::Http,
+            "http.load_script".to_string(),
+            "globalThis.onRequestHeaders = (_flow) => {};",
+        )
+        .await
+        .expect_err("unavailable script engine must return structured error");
+    assert!(
+        err.contains("script engine unavailable"),
+        "unexpected error: {err}"
+    );
+    assert!(err.contains("simulated V8 init failure"));
+    assert_eq!(state.current_script(), None);
+
+    let event = state
+        .recent_audit_events()
+        .pop()
+        .expect("failed script reload should be audited");
+    assert_eq!(event.kind, AuditEventKind::ScriptReloaded);
+    assert_eq!(event.outcome, AuditOutcome::Failed);
+
+    // Interception hooks safely no-op (Continue) so proxy traffic is unaffected.
+    let mut flow = sample_http_flow("example.com", "/health", "GET", 200, 100);
+    let result = state.script_interceptor.on_request_headers(&mut flow).await;
+    assert!(matches!(result, InterceptionResult::Continue));
+}
