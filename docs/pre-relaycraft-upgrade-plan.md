@@ -56,7 +56,9 @@
 
 ---
 
-## Wave 3 — `relay-core-tauri` Alignment & Contract Freeze (Pre-RelayCraft Integration) — ✅ Completed (2026-12-31, `v0.19.0`)
+## Wave 3 — `relay-core-tauri` Alignment & Contract RC (Pre-RelayCraft Integration) — ✅ Completed (2026-12-31, `v0.19.0`)
+
+> **口径修订（2026-12-31）**：根据 [`decisions/0016-contract-freeze-gate.md`](./decisions/0016-contract-freeze-gate.md) 与 [`post-v0.19-stabilization-plan.md`](./post-v0.19-stabilization-plan.md)，`v0.19.0` 的对外契约状态由「Release Freeze」调整为 **Contract RC（Release Candidate）**，待稳定化计划 §8 闸门全部通过后于 `v0.20.0` 正式冻结。
 
 1. **`relay-core-tauri` Command Parity** — ✅
    - Extracted shared `relay-core-api::analysis` (`analyze_flow_summaries`) reused by MCP, HTTP (`GET /api/v1/flows/analyze`), and Tauri (`analyze_traffic`) with zero duplicated logic.
@@ -69,7 +71,7 @@
 2. **OpenAPI 3.1 Full Schemas + Generated TypeScript Contract** — ✅
    - Expanded `relay-core-http/src/routes/openapi.rs` with complete typed `components.schemas` + `/api/v1/flows/analyze` + `$ref` integrity test.
    - Added zero-dependency deterministic generator `scripts/gen-openapi-types.mjs` emitting `webui/src/types/openapi.generated.ts`, enforced by `node scripts/gen-openapi-types.mjs --check` in `scripts/ci-check.sh` and verified by `webui/src/types/openapi.generated.test.ts`.
-3. **Release Freeze (`v0.19.0`)** — ✅
+3. **Contract RC (`v0.19.0`)**（原记作 Release Freeze，口径已按 [0016](./decisions/0016-contract-freeze-gate.md) 调整为 Contract RC） — ✅
    - Full `./scripts/ci-check.sh` verified green (1,100 Rust + 126 WebUI tests) + verified `v0.19.0` release baseline (`benchmarks/results/baseline_v0.19.0.{json,md}`: 35,807.4 req/s / P99 1.16 ms / cold start 52.6 ms / idle RSS 6.4 MB / 100.0% success) alongside TLS 1.3 MITM baseline (`baseline_tls_v0.18.0.{json,md}`: 45,598.6 req/s / P99 0.75 ms).
 
 ---

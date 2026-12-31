@@ -40,3 +40,4 @@
 | [0013](./0013-upstream-certificate-verification-policy.md) | 出站证书验证是策略，不是常量 | Accepted |
 | [0014](./0014-content-codec-registry.md) | Content-Encoding 是注册表，且按栈顺序处理 | Accepted |
 | [0015](./0015-reverse-proxy-and-multi-listener.md) | Reverse Proxy 模式与多监听共存 | Accepted |
+| [0016](./0016-contract-freeze-gate.md) | 契约冻结闸门（Contract Freeze Gate） | Accepted |

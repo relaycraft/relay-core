@@ -13,6 +13,7 @@
   - `.ai/archived/2026-h2-roadmap/`：历史里程碑与 1.0 规划（已归档，仅作背景）
   - [`engine-capability-status.md`](./engine-capability-status.md)：**能力现状盘点**（实测 + file:line 证据）。
     本文档是**规划**权威；该文档回答「现状是什么」。两者冲突时以代码与实测为准，并应回来修正本文档。
+  - [`post-v0.19-stabilization-plan.md`](./post-v0.19-stabilization-plan.md)：v0.19 之后、契约冻结前的阶段性稳定化计划
   - `AGENTS.md`：工程纪律、TDD、Offline-First 与发布要求
 
 ---
