@@ -49,10 +49,106 @@ jobs:
         shell: bash
         run: ./scripts/webui-build.sh
 
+      - name: Run non-privileged unit tests (Windows)
+        run: cargo test -p relay-core-api -p relay-core-runtime --lib
+
       - name: Build release binaries (win32-x64)
         run: |
           cargo build --release --package relay-core-cli --target x86_64-pc-windows-msvc
           cargo build --release --package relay-core-probe --target x86_64-pc-windows-msvc
+
+  # Privileged Linux transparent capture E2E (iptables REDIRECT + TPROXY TCP) in isolated netns.
+  transparent-linux:
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/rust-workspace
+
+      - name: Install networking tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iptables iproute2 curl python3
+
+      - name: Build transparent E2E test binary
+        run: |
+          cargo test --package relay-core-lib --features transparent-linux --test linux_transparent_e2e --no-run
+
+      - name: Run Linux REDIRECT (SO_ORIGINAL_DST) & TPROXY (IP_TRANSPARENT) E2E
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST_BIN="$(cargo test --package relay-core-lib --features transparent-linux --test linux_transparent_e2e --no-run --message-format=json \
+            | python3 -c 'import json,sys; bins=[json.loads(l)["executable"] for l in sys.stdin if json.loads(l).get("executable")]; print(bins[-1])')"
+
+          cleanup() {
+            sudo ip netns del relay_redir 2>/dev/null || true
+            sudo ip netns del relay_tproxy_srv 2>/dev/null || true
+            sudo ip netns del relay_tproxy_cli 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          # 1. Bidirectional negative check (no privilege needed)
+          "$TEST_BIN" --exact wrong_original_dst_provider_fails_routing --nocapture
+
+          # 2. Two-netns topology for BOTH REDIRECT and TPROXY:
+          #   relay_tproxy_cli (10.200.2.2) <--veth--> relay_tproxy_srv (10.200.2.1, proxy + upstream)
+          sudo ip netns add relay_tproxy_srv
+          sudo ip netns add relay_tproxy_cli
+          sudo ip link add veth_srv type veth peer name veth_cli
+          sudo ip link set veth_srv netns relay_tproxy_srv
+          sudo ip link set veth_cli netns relay_tproxy_cli
+          sudo ip netns exec relay_tproxy_srv ip link set lo up
+          sudo ip netns exec relay_tproxy_srv ip link set veth_srv up
+          sudo ip netns exec relay_tproxy_srv ip addr add 10.200.2.1/24 dev veth_srv
+          sudo ip netns exec relay_tproxy_srv ip addr add 10.200.2.99/32 dev lo
+          sudo ip netns exec relay_tproxy_cli ip link set lo up
+          sudo ip netns exec relay_tproxy_cli ip link set veth_cli up
+          sudo ip netns exec relay_tproxy_cli ip addr add 10.200.2.2/24 dev veth_cli
+          sudo ip netns exec relay_tproxy_cli ip route add default via 10.200.2.1
+
+          # PREROUTING REDIRECT for 10.200.2.99:18080 -> 18443 (only affects packets entering veth_srv from client netns, never proxy's own OUTPUT!)
+          sudo ip netns exec relay_tproxy_srv sysctl -w net.ipv4.ip_forward=1 >/dev/null
+          sudo ip netns exec relay_tproxy_srv iptables -t nat -A PREROUTING -i veth_srv -p tcp -d 10.200.2.99 --dport 18080 -j REDIRECT --to-ports 18443
+
+          # PREROUTING TPROXY for 10.200.2.99:18081 -> 18444
+          sudo ip netns exec relay_tproxy_srv ip rule add fwmark 1 lookup 100
+          sudo ip netns exec relay_tproxy_srv ip route add local 0.0.0.0/0 dev lo table 100
+          sudo ip netns exec relay_tproxy_srv iptables -t mangle -A PREROUTING -i veth_srv -p tcp -d 10.200.2.99 --dport 18081 -j TPROXY --on-port 18444 --tproxy-mark 1/1
+
+          # Start simple HTTP upstream for TPROXY (10.200.2.99:18081) inside srv netns
+          sudo ip netns exec relay_tproxy_srv python3 -c '
+          import http.server, socketserver
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Length", "9")
+                  self.end_headers()
+                  self.wfile.write(b"tproxy-ok")
+              def log_message(self, *a): pass
+          socketserver.TCPServer.allow_reuse_address = True
+          socketserver.TCPServer(("10.200.2.99", 18081), H).serve_forever()
+          ' &
+          UPSTREAM_PY_PID=$!
+          trap "kill $UPSTREAM_PY_PID 2>/dev/null || true; cleanup" EXIT
+          sleep 0.5
+
+          # Run TPROXY E2E inside relay_tproxy_srv, driving client from relay_tproxy_cli
+          sudo ip netns exec relay_tproxy_srv env \
+            RELAY_PRIVILEGED_E2E=1 \
+            RELAY_TPROXY_UPSTREAM_ADDR=10.200.2.99:18081 \
+            RELAY_TPROXY_PROXY_PORT=18444 \
+            RELAY_TPROXY_CLIENT_CMD="ip netns exec relay_tproxy_cli curl -fsS http://10.200.2.99:18081/transparent-check" \
+            "$TEST_BIN" --exact linux_tproxy_tcp_ip_transparent_e2e --nocapture
+
+          # Run REDIRECT E2E inside relay_tproxy_srv, driving client from relay_tproxy_cli
+          sudo ip netns exec relay_tproxy_srv env \
+            RELAY_PRIVILEGED_E2E=1 \
+            RELAY_REDIRECT_UPSTREAM_ADDR=10.200.2.99:18080 \
+            RELAY_REDIRECT_PROXY_PORT=18443 \
+            RELAY_REDIRECT_CLIENT_CMD="ip netns exec relay_tproxy_cli curl -fsS http://10.200.2.99:18080/transparent-check" \
+            "$TEST_BIN" --exact linux_redirect_so_original_dst_e2e --nocapture
 
   # The mitmproxy differential fixtures are the only evidence that RelayCore's client-observable
   # bytes match the reference implementation. They skip themselves when mitmdump is missing, and a

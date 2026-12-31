@@ -54,7 +54,15 @@ impl OriginalDstProvider for LinuxOriginalDstProvider {
                 &mut len,
             ) != 0
             {
-                // If failing, return None rather than error to allow fallback
+                // For Linux TPROXY sockets (IP_TRANSPARENT), there is no NAT table entry so
+                // SO_ORIGINAL_DST returns ENOENT; instead the kernel binds the accepted socket's
+                // local_addr() directly to the original destination.
+                if let Ok(local) = stream.local_addr()
+                    && !self.listen_addrs.contains(&local)
+                {
+                    return Ok(Some(local));
+                }
+                // Otherwise return None rather than error to allow fallback.
                 return Ok(None);
             }
 
