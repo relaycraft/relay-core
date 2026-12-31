@@ -96,23 +96,29 @@ impl CoreState {
         CoreAuditSnapshot { events }
     }
     pub fn subscribe_audit_events(&self) -> broadcast::Receiver<AuditEvent> {
-        self.audit_broadcast_tx.subscribe()
+        self.audit.audit_broadcast_tx.subscribe()
     }
     pub fn record_audit_events_lagged(&self, skipped: u64) {
-        self.audit_events_lagged_total
+        self.audit
+            .audit_events_lagged_total
             .fetch_add(skipped as usize, Ordering::Relaxed);
     }
     pub fn recent_audit_events(&self) -> Vec<AuditEvent> {
-        self.audit_history
+        self.audit
+            .audit_history
             .lock()
             .map(|events| events.iter().cloned().collect())
             .unwrap_or_default()
     }
     pub(crate) fn record_audit_event(&self, event: AuditEvent) {
         const AUDIT_HISTORY_LIMIT: usize = 200;
-        self.audit_events_total.fetch_add(1, Ordering::Relaxed);
+        self.audit
+            .audit_events_total
+            .fetch_add(1, Ordering::Relaxed);
         if event.outcome == AuditOutcome::Failed {
-            self.audit_events_failed.fetch_add(1, Ordering::Relaxed);
+            self.audit
+                .audit_events_failed
+                .fetch_add(1, Ordering::Relaxed);
         }
 
         let details = log_format::audit_details_log(&event.kind, &event.details);
@@ -126,7 +132,7 @@ impl CoreState {
             details = %details
         );
 
-        if let Ok(mut history) = self.audit_history.lock() {
+        if let Ok(mut history) = self.audit.audit_history.lock() {
             if history.len() >= AUDIT_HISTORY_LIMIT {
                 history.pop_front();
             }
@@ -161,6 +167,6 @@ impl CoreState {
             }
         }
 
-        let _ = self.audit_broadcast_tx.send(event);
+        let _ = self.audit.audit_broadcast_tx.send(event);
     }
 }

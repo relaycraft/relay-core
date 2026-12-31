@@ -176,7 +176,7 @@ impl CoreState {
             .map_err(|e| format!("flow store dropped the clear: {e}"))??;
         // A trace belongs to a captured flow; keeping it after the flow is gone would make the tool
         // answer for an ID that `search_flows` no longer returns.
-        if let Ok(mut traces) = self.rule_traces.lock() {
+        if let Ok(mut traces) = self.rules.rule_traces.lock() {
             traces.clear();
         }
         Ok(cleared)
@@ -205,6 +205,7 @@ impl CoreState {
                 .await
                 .map_err(|e| format!("flow store is gone: {e}"))?;
             let _ = self
+                .events
                 .flow_broadcast_tx
                 .send(FlowUpdate::Full(Box::new(broadcast_flow)));
             flow_ids.push(id);

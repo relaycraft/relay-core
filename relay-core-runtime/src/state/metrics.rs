@@ -28,6 +28,7 @@ impl CoreState {
 
         let (rule_tx, rule_rx) = oneshot::channel();
         let _ = self
+            .rules
             .rule_store
             .send(RuleStoreMessage::GetMetrics(rule_tx))
             .await;
@@ -42,10 +43,10 @@ impl CoreState {
             oldest_intercept_age_ms,
             oldest_ws_message_age_ms,
             rule_exec_errors,
-            audit_events_total: self.audit_events_total.load(Ordering::Relaxed),
-            audit_events_failed: self.audit_events_failed.load(Ordering::Relaxed),
-            flow_events_lagged_total: self.flow_events_lagged_total.load(Ordering::Relaxed),
-            audit_events_lagged_total: self.audit_events_lagged_total.load(Ordering::Relaxed),
+            audit_events_total: self.audit.audit_events_total.load(Ordering::Relaxed),
+            audit_events_failed: self.audit.audit_events_failed.load(Ordering::Relaxed),
+            flow_events_lagged_total: self.events.flow_events_lagged_total.load(Ordering::Relaxed),
+            audit_events_lagged_total: self.audit.audit_events_lagged_total.load(Ordering::Relaxed),
             proxy_body_degraded_total: relay_core_lib::metrics::get_proxy_body_degraded(),
             proxy_http_request_total: relay_core_lib::metrics::get_proxy_http_request(),
             proxy_sandbox_reject_total: relay_core_lib::metrics::get_proxy_sandbox_reject(),

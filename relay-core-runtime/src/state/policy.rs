@@ -65,6 +65,7 @@ impl CoreState {
         // what makes a policy edit reach the next rule execution. The engine is rebuilt from the
         // rules it already holds, so the order of set_rules and update_policy does not matter.
         if let Err(error) = self
+            .rules
             .rule_store
             .try_send(RuleStoreMessage::SetPolicy(Box::new(
                 effective_policy.clone(),

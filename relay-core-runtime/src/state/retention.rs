@@ -32,7 +32,7 @@ impl CoreState {
     /// its original secrets indefinitely. Returns how many rows were rewritten, and does nothing when
     /// redaction is disabled — a pass that would change nothing is not worth the IO.
     pub async fn redact_stored_history(&self) -> Option<u64> {
-        let url = self.db_url.clone()?;
+        let url = self.retention.db_url.clone()?;
         let policy = self.current_redaction_policy();
         if !policy.enabled {
             return Some(0);
@@ -106,7 +106,7 @@ impl CoreState {
         self.set_retention_policy(storage_retention(retention));
     }
     pub fn set_retention_policy(&self, policy: relay_core_storage::RetentionPolicy) {
-        if let Ok(mut current) = self.retention.write() {
+        if let Ok(mut current) = self.retention.retention.write() {
             *current = policy;
         }
         self.ensure_retention_task();
@@ -117,7 +117,11 @@ impl CoreState {
         if self.retention_policy().is_unbounded() {
             return;
         }
-        if self.retention_task_started.swap(true, Ordering::Relaxed) {
+        if self
+            .retention
+            .retention_task_started
+            .swap(true, Ordering::Relaxed)
+        {
             return;
         }
         self.spawn_retention_task();
@@ -125,6 +129,7 @@ impl CoreState {
     /// The active retention policy.
     pub fn retention_policy(&self) -> relay_core_storage::RetentionPolicy {
         self.retention
+            .retention
             .read()
             .map(|p| *p)
             .unwrap_or_else(|_| relay_core_storage::RetentionPolicy::unbounded())
@@ -132,7 +137,7 @@ impl CoreState {
     /// Run one prune pass now, returning what was removed. Useful for tests and for an operator
     /// triggered cleanup.
     pub async fn prune_now(&self) -> Option<relay_core_storage::PrunedCounts> {
-        let url = self.db_url.clone()?;
+        let url = self.retention.db_url.clone()?;
         let policy = self.retention_policy();
         if policy.is_unbounded() {
             return None;
@@ -165,10 +170,10 @@ impl CoreState {
         }
     }
     fn spawn_retention_task(&self) {
-        let Some(url) = self.db_url.clone() else {
+        let Some(url) = self.retention.db_url.clone() else {
             return;
         };
-        let retention = self.retention.clone();
+        let retention = self.retention.retention.clone();
 
         tokio::spawn(async move {
             // A short initial delay avoids competing with startup, and the interval keeps the work

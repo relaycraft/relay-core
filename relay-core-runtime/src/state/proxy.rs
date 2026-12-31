@@ -308,7 +308,7 @@ impl CoreState {
                     }
                 }
 
-                let _ = state.flow_broadcast_tx.send(update.clone());
+                let _ = state.events.flow_broadcast_tx.send(update.clone());
 
                 if let Some(sink) = &sink
                     && sink.try_send(update).is_err()

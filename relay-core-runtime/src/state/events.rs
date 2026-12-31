@@ -197,12 +197,12 @@ fn redaction_set(values: &[String]) -> HashSet<String> {
 impl CoreState {
     /// 订阅 FlowUpdate 广播。调用者获得独立 Receiver，lag 时自动跳过过期消息。
     pub fn subscribe_flow_updates(&self) -> broadcast::Receiver<FlowUpdate> {
-        self.flow_broadcast_tx.subscribe()
+        self.events.flow_broadcast_tx.subscribe()
     }
     /// Subscribe to typed lifecycle events. Independent receiver per consumer; a lagging consumer
     /// skips ahead rather than stalling the producer.
     pub fn subscribe_flow_events(&self) -> broadcast::Receiver<FlowEvent> {
-        self.flow_event_broadcast_tx.subscribe()
+        self.events.flow_event_broadcast_tx.subscribe()
     }
     /// Publish one lifecycle event.
     ///
@@ -220,7 +220,7 @@ impl CoreState {
             outcome,
             ..
         } = &event
-            && let Ok(mut traces) = self.rule_traces.lock()
+            && let Ok(mut traces) = self.rules.rule_traces.lock()
         {
             traces.record(
                 *flow_id,
@@ -233,10 +233,11 @@ impl CoreState {
                 },
             );
         }
-        let _ = self.flow_event_broadcast_tx.send(event);
+        let _ = self.events.flow_event_broadcast_tx.send(event);
     }
     pub fn record_flow_events_lagged(&self, skipped: u64) {
-        self.flow_events_lagged_total
+        self.events
+            .flow_events_lagged_total
             .fetch_add(skipped as usize, Ordering::Relaxed);
     }
     pub fn redact_flow_update_for_output(&self, update: FlowUpdate) -> FlowUpdate {

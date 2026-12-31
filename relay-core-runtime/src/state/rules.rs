@@ -15,7 +15,12 @@ use tracing::{debug, error};
 impl CoreState {
     pub async fn get_rules(&self) -> Vec<Rule> {
         let (tx, rx) = oneshot::channel();
-        if let Err(e) = self.rule_store.send(RuleStoreMessage::GetRules(tx)).await {
+        if let Err(e) = self
+            .rules
+            .rule_store
+            .send(RuleStoreMessage::GetRules(tx))
+            .await
+        {
             error!("Failed to send GetRules request: {}", e);
             return Vec::new();
         }
@@ -54,7 +59,11 @@ impl CoreState {
     }
     /// Count a rule action failure so it is visible in metrics, not only in a discarded trace.
     pub fn report_rule_exec_error(&self) {
-        if let Err(e) = self.rule_store.try_send(RuleStoreMessage::ReportExecError) {
+        if let Err(e) = self
+            .rules
+            .rule_store
+            .try_send(RuleStoreMessage::ReportExecError)
+        {
             debug!("Failed to report rule exec error: {}", e);
         }
     }
@@ -180,6 +189,7 @@ impl CoreState {
         }
 
         if let Err(e) = self
+            .rules
             .rule_store
             .send(RuleStoreMessage::SetRules(rules))
             .await
@@ -223,6 +233,7 @@ impl CoreState {
     pub async fn get_rule_engine(&self) -> Arc<RuleEngine> {
         let (tx, rx) = oneshot::channel();
         if let Err(e) = self
+            .rules
             .rule_store
             .send(RuleStoreMessage::GetRuleEngine(tx))
             .await
@@ -245,7 +256,8 @@ impl CoreState {
         let Ok(id) = uuid::Uuid::parse_str(flow_id) else {
             return Default::default();
         };
-        self.rule_traces
+        self.rules
+            .rule_traces
             .lock()
             .map(|traces| traces.snapshot(id))
             .unwrap_or_default()

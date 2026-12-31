@@ -52,8 +52,8 @@ impl CoreState {
         );
 
         let cancel_handle = normalized_ttl.map(|secs| {
-            let rule_store = self.rule_store.clone();
-            let registry = self.rule_transactions.clone();
+            let rule_store = self.rules.rule_store.clone();
+            let registry = self.rules.rule_transactions.clone();
             let tx_id_bg = tx_id.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
@@ -94,6 +94,7 @@ impl CoreState {
         });
 
         let mut guard = self
+            .rules
             .rule_transactions
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -113,6 +114,7 @@ impl CoreState {
     ) -> Result<services::rule_tx::RuleTransactionRollback, String> {
         let tx = {
             let mut guard = self
+                .rules
                 .rule_transactions
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -143,6 +145,7 @@ impl CoreState {
     ) -> Result<services::rule_tx::RuleTransactionInfo, String> {
         let tx = {
             let mut guard = self
+                .rules
                 .rule_transactions
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -165,6 +168,7 @@ impl CoreState {
     /// List currently active temporary rule transactions.
     pub fn list_rule_transactions(&self) -> Vec<services::rule_tx::RuleTransactionInfo> {
         let guard = self
+            .rules
             .rule_transactions
             .lock()
             .unwrap_or_else(|e| e.into_inner());

@@ -20,8 +20,6 @@
 //! use relay_core_runtime::audit::AuditActor;
 //! ```
 
-use relay_core_api::event::FlowEvent;
-use relay_core_api::flow::FlowUpdate;
 use relay_core_api::policy::{ProxyPolicy, RedactionPolicy};
 #[cfg(feature = "script")]
 use relay_core_script::ScriptInterceptor;
@@ -59,7 +57,7 @@ pub use relay_core_lib::rule as lib_rule;
 
 use actors::flow_store::{FlowStoreActor, FlowStoreMessage};
 use actors::intercept_broker::{InterceptBrokerActor, InterceptBrokerMessage};
-use actors::rule_store::{RuleStoreActor, RuleStoreMessage};
+use actors::rule_store::RuleStoreActor;
 
 pub mod rule_engine {
     pub use relay_core_lib::rule_engine::*;
@@ -331,7 +329,7 @@ impl From<RuntimeLifecycle> for CoreStatusSnapshot {
 pub struct CoreState {
     flow_store: mpsc::Sender<FlowStoreMessage>,
     intercept_broker: mpsc::Sender<InterceptBrokerMessage>,
-    rule_store: mpsc::Sender<RuleStoreMessage>,
+    pub(crate) rules: state::RuleDomain,
     store: Option<Store>,
     #[cfg(feature = "script")]
     pub script_interceptor: Arc<ScriptInterceptor>,
@@ -341,25 +339,10 @@ pub struct CoreState {
     pub policy_tx: watch::Sender<ProxyPolicy>,
     /// Redaction view used when persisting, kept in step with `policy_tx`'s redaction section.
     pub(crate) redaction_handle: Arc<std::sync::RwLock<RedactionPolicy>>,
-    /// Connection string for the store, kept so retention can prune in the background.
-    db_url: Option<String>,
-    /// How much history to keep. Seeded from [`ProxyPolicy::default`], so a host that never
-    /// touches policy still prunes. An explicit unbounded policy turns pruning into a no-op.
-    retention: Arc<std::sync::RwLock<relay_core_storage::RetentionPolicy>>,
-    /// The background prune loop is started at most once; later policy edits only update `retention`.
-    retention_task_started: AtomicBool,
+    pub(crate) retention: state::RetentionDomain,
     pub flows_dropped: Arc<AtomicUsize>,
-    audit_events_total: Arc<AtomicUsize>,
-    audit_events_failed: Arc<AtomicUsize>,
-    flow_events_lagged_total: Arc<AtomicUsize>,
-    audit_events_lagged_total: Arc<AtomicUsize>,
-    /// 内部广播 channel：Tauri、Probe 等多个消费者均可订阅
-    flow_broadcast_tx: broadcast::Sender<FlowUpdate>,
-    /// Typed lifecycle transitions (roadmap §4-4). Additive to the snapshot channel above: a
-    /// consumer that needs "what just happened" no longer has to diff successive snapshots.
-    flow_event_broadcast_tx: broadcast::Sender<FlowEvent>,
-    audit_broadcast_tx: broadcast::Sender<AuditEvent>,
-    audit_history: Arc<Mutex<VecDeque<AuditEvent>>>,
+    pub(crate) audit: state::AuditDomain,
+    pub(crate) events: state::EventBus,
     lifecycle: LifecycleManager,
     /// Port last written into `capture_exclude` because the proxy was listening there. `0` means
     /// none. Kept so stopping or moving the proxy removes that port and no other entry.
@@ -369,12 +352,8 @@ pub struct CoreState {
     ca_cert_path: std::sync::Mutex<Option<std::path::PathBuf>>,
     /// `.proto` directory compiled for detail reads. Not consulted while forwarding.
     proto_schemas: Mutex<relay_core_lib::protobuf::ProtoSchemaCache>,
-    /// Recent per-flow rule evaluations, for readers that ask after the events have gone by.
-    rule_traces: Arc<Mutex<crate::services::rule_trace::RuleTraceStore>>,
     /// Additional managed listeners (e.g. reverse proxy listeners coexisting with the primary proxy).
     listeners: Arc<std::sync::Mutex<services::listeners::ListenerRegistry>>,
-    /// Active scoped temporary rule transactions with optional TTL auto-rollback.
-    rule_transactions: Arc<Mutex<services::rule_tx::RuleTransactionRegistry>>,
 }
 
 impl CoreState {
@@ -425,7 +404,15 @@ impl CoreState {
         let state = Self {
             flow_store: flow_tx,
             intercept_broker: intercept_tx,
-            rule_store: rule_tx,
+            rules: state::RuleDomain {
+                rule_store: rule_tx,
+                rule_traces: Arc::new(Mutex::new(
+                    crate::services::rule_trace::RuleTraceStore::default(),
+                )),
+                rule_transactions: Arc::new(Mutex::new(
+                    services::rule_tx::RuleTransactionRegistry::default(),
+                )),
+            },
             store,
             #[cfg(feature = "script")]
             script_interceptor: Arc::new(script_interceptor),
@@ -433,32 +420,32 @@ impl CoreState {
             loaded_script: std::sync::RwLock::new(None),
             policy_tx,
             redaction_handle,
-            db_url,
-            retention: Arc::new(std::sync::RwLock::new(storage_retention(
-                &ProxyPolicy::default().retention,
-            ))),
-            retention_task_started: AtomicBool::new(false),
+            retention: state::RetentionDomain {
+                db_url,
+                retention: Arc::new(std::sync::RwLock::new(storage_retention(
+                    &ProxyPolicy::default().retention,
+                ))),
+                retention_task_started: AtomicBool::new(false),
+            },
             flows_dropped: Arc::new(AtomicUsize::new(0)),
-            audit_events_total: Arc::new(AtomicUsize::new(0)),
-            audit_events_failed: Arc::new(AtomicUsize::new(0)),
-            flow_events_lagged_total: Arc::new(AtomicUsize::new(0)),
-            audit_events_lagged_total: Arc::new(AtomicUsize::new(0)),
-            flow_broadcast_tx,
-            flow_event_broadcast_tx,
-            audit_broadcast_tx,
-            audit_history: Arc::new(Mutex::new(VecDeque::with_capacity(AUDIT_HISTORY_LIMIT))),
+            audit: state::AuditDomain {
+                audit_broadcast_tx,
+                audit_history: Arc::new(Mutex::new(VecDeque::with_capacity(AUDIT_HISTORY_LIMIT))),
+                audit_events_total: Arc::new(AtomicUsize::new(0)),
+                audit_events_failed: Arc::new(AtomicUsize::new(0)),
+                audit_events_lagged_total: Arc::new(AtomicUsize::new(0)),
+            },
+            events: state::EventBus {
+                flow_broadcast_tx,
+                flow_event_broadcast_tx,
+                flow_events_lagged_total: Arc::new(AtomicUsize::new(0)),
+            },
             lifecycle: LifecycleManager::new(),
             proxy_exclude_port: AtomicU16::new(0),
             ca_cert_path: std::sync::Mutex::new(None),
             proto_schemas: Mutex::new(relay_core_lib::protobuf::ProtoSchemaCache::new()),
-            rule_traces: Arc::new(Mutex::new(
-                crate::services::rule_trace::RuleTraceStore::default(),
-            )),
             listeners: Arc::new(std::sync::Mutex::new(
                 services::listeners::ListenerRegistry::default(),
-            )),
-            rule_transactions: Arc::new(Mutex::new(
-                services::rule_tx::RuleTransactionRegistry::default(),
             )),
         };
         state.ensure_retention_task();
