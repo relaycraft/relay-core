@@ -102,20 +102,22 @@ flowchart LR
 
 ### 4.3 明文性能回退复核
 
-- [ ] **1.3a** 在**同一次开机、同一电源与负载条件下**背靠背重测 `v0.18.0` 与 `v0.19.0` 两个 tag：
-  `./benchmarks/bench_minimal.sh release --runs 5 --warmup-runs 3 --duration 30`，各跑两遍，交替顺序。
-- [ ] **1.3b** 判定：
-  - 若两者 P99 / 吞吐差异落在各自标准差内 ⇒ 记为噪声，在路线图 §24.10 写明「v0.19 的 2.08 ms 为单轮离群，复测数据见 …」；
-  - 若差异仍 ≥ 10% ⇒ 在 `69973bd..a068e1c`（14 个提交）上用 `quick` 模式二分。**优先怀疑**两处触及热路径的提交：
-    `81c5322 feat(lib): re-encode rewritten compressed request bodies`、
-    `f385af0 feat(tls): add opt-in TLS key log (SSLKEYLOGFILE) export`。
-- [ ] **1.3c** 修复或解释后，以 `v0.19.x` 重新产出 `baseline_v0.19.x.{json,md}`，作为 Phase 2 的对照基线。
+- [x] **1.3a** 在**同一次开机、同一电源与负载条件下**背靠背重测 `v0.18.0` 与 `v0.19.0` 两个 tag（2026-12-31，交替顺序各两轮，3 warmup + 5×30s，25 conn，1KB）：
+  - `v0.18.0` 第 1 轮：39,421.2 ±1,407.8 req/s，P99 0.85 ±0.02 ms，RSS 6.0 MB
+  - `v0.19.0` 第 1 轮：39,579.8 ±1,134.5 req/s，P99 0.85 ±0.01 ms，RSS 6.0 MB
+  - `v0.18.0` 第 2 轮：39,415.6 ±1,289.0 req/s，P99 0.85 ±0.01 ms，RSS 6.0 MB
+  - `v0.19.0` 第 2 轮：39,256.4 ±1,044.3 req/s，P99 0.85 ±0.01 ms，RSS 6.0 MB
+- [x] **1.3b** 判定：**无回归**。两者均值完全一致（39,418 req/s vs 39,418 req/s；P99 均为 0.85 ms），原 `baseline_v0.19.0.md` 的 1.16 ms（±0.52，max 2.08 ms）确认为单轮离群噪声。
+- [x] **1.3c** 以上述 39.4k req/s / P99 0.85 ms 作为 Phase 2 对照基线（并在 `v0.19.x` 发版时照常产出新 release 基线）。
 
 ### 4.4 TLS 与明文基线可比性
 
 - [x] **1.4a** 在 `bench_minimal.sh` 报告中写明**每一段**的协议：客户端 → 代理（是否 CONNECT、ALPN）、代理 → 上游（H1/H2、ALPN），并支持 `--http1` / `--http2` 与 `bench_tls_echo` `TLS_ALPN` 显式对齐。不写明协议的报告不得进入 `benchmarks/results/`。
-- [ ] **1.4b** 补齐同协议对照组：至少「明文 H1 vs TLS H1」两格；若 TLS 组走了 H2 多路复用，另列「TLS H2」，不与明文 H1 直接比较。
-- [ ] **1.4c** 在 `v0.19.x` tag 上重测 TLS 基线，产出 `baseline_tls_v0.19.x.{json,md}`；把 `baseline_tls_v0.18.0.*` 在路线图 §24.10 标注为「测于 `7ec815e`，版本标签不实，仅作参考」（文件移入归档目录，不删除）。
+- [x] **1.4b** 补齐同协议对照组（2026-12-31，同机 3 warmup + 5×30s，25 conn，1KB）：
+  - **Plaintext H1**：39,418 req/s，P99 0.85 ms，RSS 6.0 MB（`rust_echo_server` 明文 HTTP/1.1）
+  - **TLS H1 (MITM)**：42,065.2 ±2,743.0 req/s，P99 0.92 ±0.51 ms，RSS 7.0 MB（`bench_tls_echo`，双段 ALPN `http/1.1`，见 `benchmarks/results/baseline_tls_v0.19.0.{md,json}`）
+  - **TLS H2 (MITM)**：41,269.2 ±1,186.4 req/s，P99 0.93 ±0.07 ms，RSS 7.0 MB（`bench_tls_echo`，双段 ALPN `h2`，见 `benchmarks/results/baseline_tls_h2_v0.19.0.{md,json}`）
+- [x] **1.4c** 已在 `v0.19.0` 二进制上产出 `baseline_tls_v0.19.0.{json,md}` 与 `baseline_tls_h2_v0.19.0.{json,md}`；`baseline_tls_v0.18.0.*` 已移入 `benchmarks/results/archived/`。
 
 **Phase 1 退出条件**：
 
