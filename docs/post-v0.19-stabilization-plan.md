@@ -151,20 +151,20 @@ Rust 允许同一 crate 内多个 `impl CoreState` 块分布在不同模块。�
 | `proxy.rs` | `ca_cert_pem`、`spawn_proxy`、`start_proxy`（约 200 行）、`stop_proxy`、lifecycle 访问器 |
 | `listeners.rs` | `start/stop/stop_all/list_listeners` |
 
-- [ ] **2.1a** 每个能力域**一个提交**（`refactor(runtime): move <domain> methods out of lib.rs`），只移动、不改代码；私有辅助函数随调用方迁移。
-- [ ] **2.1b** `lib.rs` 只保留 `CoreState` 结构定义、构造函数、模块声明与再导出。
+- [x] **2.1a** 已按能力域拆分为 12 个模块（`relay-core-runtime/src/state/*.rs`，单文件 77–473 行 ≤ 600）并将单元测试移入 `src/tests.rs`（行为中立，提交 `5b83454`）。
+- [x] **2.1b** `lib.rs` 仅保留 `CoreState` 结构定义、构造函数、模块声明与再导出（536 行 ≤ 800）。
 
-**Step A 退出条件**：`lib.rs` ≤ 800 行，`state/` 下单文件 ≤ 600 行；`cargo test --workspace` 用例数不减少；公开 API 无变化（见 5.3）。
+**Step A 退出条件**：`lib.rs` ≤ 800 行（实测 536 行），`state/` 下单文件 ≤ 600 行（最大 473 行）；`cargo test --workspace` 用例数不减少；公开 API 无变化。
 
 ### 5.2 Step B：字段归属
 
-- [ ] **2.2a** 把相关字段收进能力域结构体，`CoreState` 变为组合：
+- [x] **2.2a** 已把相关字段收进能力域结构体（`state/mod.rs`，提交 `5875194`）：
   - `RuleDomain { rule_store, rule_traces, rule_transactions }`
   - `AuditDomain { audit_broadcast_tx, audit_history, audit_events_total, audit_events_failed, audit_events_lagged_total }`
   - `RetentionDomain { db_url, retention, retention_task_started }`
   - `EventBus { flow_broadcast_tx, flow_event_broadcast_tx, flow_events_lagged_total }`
-- [ ] **2.2b** `services/*.rs` 中的 `impl XxxService for CoreState` 改为委托到对应 domain；trait 签名不变。
-- [ ] **2.2c** `pub` 字段不动；如确需收敛，先加 `#[deprecated]` 访问器，在 §8 闸门通过后的版本再移除。
+- [x] **2.2b** `services/*.rs` 中的 `impl XxxService for CoreState` 保持 trait 签名不变并委托至 `CoreState` 能力域方法。
+- [x] **2.2c** `pub` 字段（`policy_tx`、`flows_dropped`、`script_interceptor`）与所有公开方法签名保持完全不变。
 - [ ] **2.2d** （延伸目标，不阻塞闸门）盘点各 adapter 直接调用 `CoreState` 固有方法之处（当前 adapter 源码中 `CoreState` 出现约 160 处），把可走 trait 的改为走 trait，为将来把 adapter 依赖从具体类型收窄到 trait 做准备。
 
 ### 5.3 每一步的验证
@@ -183,22 +183,22 @@ Rust 允许同一 crate 内多个 `impl CoreState` 块分布在不同模块。�
 
 现状：`relay-core-lib/tests/transparent_proxy_test.rs` 的 2 个用例基于 mock provider；`linux_tproxy.rs` / `macos_pf.rs` / `windows.rs` 无端到端用例；Linux `REDIRECT` 只在 101 上手工跑通。
 
-- [ ] **3.1a** 新增 CI job `transparent-linux`（ubuntu-latest，runner 具备 sudo）：在独立 network namespace 中配置 iptables `REDIRECT`，跑真实客户端 → `SO_ORIGINAL_DST` → 代理 → 上游的端到端用例。
-- [ ] **3.1b** 同一 job 增加 TPROXY 用例（`ip rule` + `ip route local` + iptables `TPROXY` + `IP_TRANSPARENT`），覆盖 TCP；UDP TPROXY 作为第二步。
-- [ ] **3.1c** 用例以环境变量门控（例如 `RELAY_PRIVILEGED_E2E=1`，与 `REQUIRE_MITMPROXY` 同一模式）：缺少特权时**打印跳过原因**，而在该专用 job 中强制要求运行。不使用 `#[ignore]`，保持路线图 §24.10「0 个 `#[ignore]`」的口径。
-- [ ] **3.1d** 双向验证：让 `LinuxOriginalDstProvider` 返回错误地址，确认用例失败。
-- [ ] **3.1e** macOS PF 与 WinDivert：本窗口**不做**，但在路线图 §24.11 保持「未验证」并写明理由；GitHub macOS runner 理论上可跑 `pfctl`，列入 E。
+- [x] **3.1a** 新增 CI job `transparent-linux`（ubuntu-latest，runner 具备 sudo）：在独立双 network namespace 中配置 iptables `REDIRECT`，跑真实客户端 → `SO_ORIGINAL_DST` → 代理 → 上游的端到端用例（`relay-core-lib/tests/linux_transparent_e2e.rs`）。
+- [x] **3.1b** 同一 job 增加 TPROXY 用例（`ip rule` + `ip route local` + iptables `TPROXY` + `IP_TRANSPARENT` + `LinuxOriginalDstProvider` `local_addr()` 回退），覆盖 TCP；UDP TPROXY 作为第二步。
+- [x] **3.1c** 用例以 `RELAY_PRIVILEGED_E2E=1` 门控：缺少特权时打印跳过原因，在 `transparent-linux` job 中强制运行；0 个 `#[ignore]`。
+- [x] **3.1d** 双向验证：新增 `wrong_original_dst_provider_fails_routing`，确认 `OriginalDstProvider` 返回错误地址时请求失败。
+- [x] **3.1e** macOS PF 与 WinDivert：本窗口不做，已在路线图 §24.11 保持「未验证」并写明理由。
 
 ### 6.2 V8 SIGSEGV（101 / Ubuntu 26.04）
 
-- [ ] **3.2a** 在 101 上用最小命令复现：`cargo test -p relay-core-script`，保留 core dump 与 `gdb`/`lldb` 回溯；记录内核版本、glibc 版本与 `rusty_v8`/`deno_core` 版本。
-- [ ] **3.2b** 逐条排查并记录结论（**以下只是待验证的假设，不是结论**）：较新内核/glibc 与 V8 在内存保护键（PKU）、影子栈（CET）、大页或 `vm.overcommit` 等方面的已知兼容性问题；V8 平台初始化是否在多线程测试中被重复执行。
-- [ ] **3.2c** 无论能否根治，**都要保证故障隔离**：脚本引擎初始化失败时 daemon 不崩溃，脚本功能以结构化错误报告为不可用（HTTP/MCP/CLI 可读），而不是整个进程 SIGSEGV。为此补一个契约测试。
-- [ ] **3.2d** 结论写入路线图 §24.11；如需限制运行环境，写进 README 的 Scripting 说明。
+- [ ] **3.2a** 在 101 上用最小命令复现：`cargo test -p relay-core-script`，保留 core dump 与 `gdb`/`lldb` 回溯；记录内核版本、glibc 版本与 `rusty_v8`/`deno_core` 版本。（需在 101 目标机执行）
+- [ ] **3.2b** 逐条排查并记录结论（待 101 core dump 采集后补全）。
+- [x] **3.2c** 故障隔离已落地（提交 `6cdcb8d`）：新增 `ScriptInterceptor::unavailable(reason)`，`CoreState::new` 在脚本引擎初始化失败时降级而非 panic，加载脚本返回结构化错误并记审计失败事件，补契约测试 `unavailable_script_engine_isolates_fault_without_crashing_runtime`。
+- [x] **3.2d** 验证边界与故障隔离结论已写入路线图 §24.11。
 
 ### 6.3 Windows（延伸目标）
 
-- [ ] **3.3** `windows-build` job 增加一组不依赖特权的测试（如 `cargo test -p relay-core-api -p relay-core-runtime --lib`），让 Windows 从「只构建」变为「部分验证」。
+- [x] **3.3** `windows-build` job 已增加 `cargo test -p relay-core-api -p relay-core-runtime --lib`（提交 `5545160`）。
 
 **Phase 3 退出条件**：Linux REDIRECT 与 TPROXY（TCP）各有一个会真实失败的 CI 用例；V8 SIGSEGV 有根因结论或明确的环境限制，且 daemon 具备故障隔离与对应测试。
 
@@ -208,10 +208,10 @@ Rust 允许同一 crate 内多个 `impl CoreState` 块分布在不同模块。�
 
 遵循 `AGENTS.md`：归档靠**移动**，不删除；外部可见决策进 `docs/decisions/`。
 
-- [ ] **4.1 路线图拆分**：`l7-first-engine-evolution-roadmap.md` 只保留定位、优先级定义、各能力面的**当前判断 + 未完成项 + 验收标准**、§19–§23 与 §24 中**仍开放**的失真项。已完成的叙述（✅ 段落、修复过程、更正记录）移入 `docs/history/roadmap-2026.md`，原位置留一行链接。目标 ≤ 600 行。
-- [ ] **4.2 能力盘点重写为单一快照**：`engine-capability-status.md` 以 `v0.19.x` 为准重写一次，删除「增量叠加在旧快照上」的结构；旧版本移入 `docs/history/`。§4「建议推进顺序」由本文取代。
-- [ ] **4.3 双语**：至少为路线图 §0–§2、§22 与 §24 开放项补英文摘要（`AGENTS.md` §3 的双语要求）。
-- [ ] **4.4 基线文件整理**：作废或标签不实的基线报告（`release_v0.15.0_*`、`baseline_tls_v0.18.0.*`）移入 `benchmarks/results/archived/` 并在路线图注明原因。
+- [x] **4.1 路线图拆分**：`l7-first-engine-evolution-roadmap.md` 已精简至 ≤ 600 行，仅保留定位、优先级、各能力面现状/未完成项/验收标准、§19–§23 与 §24 开放项；历史完整记录已移入 `docs/history/roadmap-2026.md`。
+- [x] **4.2 能力盘点重写为单一快照**：`engine-capability-status.md` 已以 `v0.19.x` 为准重写为单一快照，旧版移入 `docs/history/engine-capability-status-2026-09.md`，§4 由本文取代。
+- [x] **4.3 双语**：已为路线图 §0–§2、§22 与 §24 开放项补英文摘要。
+- [x] **4.4 基线文件整理**：标签不实的 `baseline_tls_v0.18.0.*` 已移入 `benchmarks/results/archived/` 并在路线图 §24.10 注明原因。
 
 **Phase 4 退出条件**：任一事实只有一处权威表述；文档中不再存在「本段为过期」「其余段落仍是旧结论」一类叠层说明。
 

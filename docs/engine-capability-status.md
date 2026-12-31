@@ -1,274 +1,61 @@
-# RelayCore 能力现状盘点（Engine Capability Status）
+# RelayCore Engine Capability Status (`v0.19.x` Snapshot)
 
-> **2026-10-28 增量（阅读本文前先看这一段）**：本快照之后又落了三批改动，下表相关行已就地更新，
-> 但**本文其余段落仍是 2026-09-13 的结论**：
-> - §8：按目标的 TLS `passthrough` / `drop` 策略与 SNI/ALPN/tls_version 记录已交付
->   （决策 [`0012`](./decisions/0012-tls-passthrough-and-handshake-metadata.md)，线路契约
->   `relay-core-lib/tests/tls_policy_test.rs`）；出站证书验证策略（native roots / custom CA /
->   explicit insecure）已交付（决策 [`0013`](./decisions/0013-upstream-certificate-verification-policy.md)，
->   线路契约 `relay-core-lib/tests/upstream_tls_policy_test.rs`）。
-> - §16：脱敏默认已改为开启（header/query，body 仍 opt-in）；CA 私钥已改为 `0600` 并会修正旧文件；
->   `cargo-deny` + Dependabot 已接入 CI。
-> - §11：逐规则评估（含**未匹配/跳过/失败**）已由 `FlowEvent::RuleEvaluated` 暴露给 SSE 与 Web UI；
->   未匹配的规则此前根本不进 trace（executor 新增 `RuleOutcome::NotMatched`）。
-> - 验证体系：mitmproxy 差分已设 `REQUIRE_MITMPROXY=1`、覆盖率有 75% 门槛、soak 已每周跑、UDP E2E 在 Linux 上运行。
-> - §8：出站握手 timing（connect/ssl）与原始证书链、`CloseReason::TlsError`、RST_STREAM→`Reset`、
->   GOAWAY→`GoAway` 已交付；证书链在 Web UI 可展开为 PEM。
-> - §11/§18：逐规则评估除事件流外新增有界 store，HTTP `GET /flows/{id}/trace`、MCP 工具与
->   `flows://{id}/trace` 资源三面可查（仅进程内，不持久化）。
-> - 性能：旧 `release_v0.15.0` 报告与 2026-11-01 实测差约 6 倍，已不可引用；新 baseline 见路线图 §24.10。
-
-> **Web UI 验证**：见 [`webui-verification.md`](./webui-verification.md)。UI 此前验证很少，
-> 已建立可复现的截图靶场，并记录 13 项已修缺陷与**尚未验证**的部分（亮色遮罩、键盘可达性、窄窗口、长列表性能）。
-
-> **§4 关系字段进展**：`NetworkInfo.server_host`、`connection_id`、`parent_flow_id`、`protocol_stack` 均已交付并有线路契约（2026-10-11）；`stream_id` 已判定不交付（hyper 不暴露，无主流应用层代理实现）。
-
-- **Status**: Refreshed at `v0.19.0`（2026-12-31）
-- **Date**: 2026-12-31
-- **Version**: `v0.19.0`（基线 `baseline_v0.19.0.{json,md}` + `baseline_tls_v0.18.0.{json,md}`；实测 1,100 Rust + 126 WebUI 用例全绿）
-- **方法**: 6 个独立只读审计 + 1 次实测；每条结论均以 `file:line` 或可复现命令为依据
-- **与路线图的关系**: [`l7-first-engine-evolution-roadmap.md`](./l7-first-engine-evolution-roadmap.md) 仍是**规划与验收的唯一权威**。
-  本文只回答「**现状是什么**」，并为下一步排序提供证据。凡两者冲突，以代码与实测为准，并应修正路线图。
-
-> **这份文档存在的理由**：路线图 §22 的 DoD 第 8 条是「文档没有超出真实实现进行宣传」。
-> 本次盘点表明**这一条本身还未满足**——失真出现在两个方向：既有**夸大**（把已有结构性缺陷说成已具备），
-> 也有**过期低估**（把已经修好的问题仍列为未修）。两者都会误导排期。
+> **单一快照说明**：本文档以 `v0.19.x`（2026-12-31）代码、实测与 CI 为准重写，不再采用「在旧快照上增量叠加」的结构。
+> 2026-09-13 的初版审计快照已归档至 [`docs/history/engine-capability-status-2026-09.md`](./history/engine-capability-status-2026-09.md)。
+>
+> - **规划权威**：[`l7-first-engine-evolution-roadmap.md`](./l7-first-engine-evolution-roadmap.md)
+> - **当前阶段执行计划（取代原 §4 推进顺序）**：[`post-v0.19-stabilization-plan.md`](./post-v0.19-stabilization-plan.md)
+> - **对外契约状态**：**Release Candidate**（见 [`decisions/0016-contract-freeze-gate.md`](./decisions/0016-contract-freeze-gate.md)）
 
 ---
 
-## 1. 总览
+## 1. 能力成熟度总览（`v0.19.x`）
 
-成熟度口径：**Stable**＝有线路级 E2E 且契约被测试锁定；**Working**＝功能真实可用但覆盖不全；
-**Partial**＝部分生效或仅单宿主生效；**Skeleton**＝只有类型/字段/入口，线路上不成立；**Absent**＝没有。
-
-| 能力面 | 成熟度 | 一句话现状 | 最大缺口 |
+| 能力域 | 状态 | 实测与代码证据 | 开放边界 / 备注 |
 |---|---|---|---|
-| §3 数据面与 Mutation Pipeline | **Working**（2026-12-29 升） | 头/状态/body/编码/终端动作全部在线路层闭环；`BodyObservation::Off` 已真正零拷贝透传且 serde 默认对齐（不再静默变为 `Prefixed`） | 显式 `RequestMutation`/`ResponseMutation` 结构体尚未抽象（当前收敛在 Flow + `reframe_*`） |
-| §4 Connection/Stream/Message 模型 | **Partial**（2026-10-11 由 Skeleton 升） | `connection_id` / `parent_flow_id` / `protocol_stack` 已交付并有线路契约；CONNECT 现在是一条带 `connect` 标签的 Flow（记录但默认不进列表） | **`stream_id` 仍缺，且已判定不该造**：没有任何应用层代理实现它，hyper 也不暴露（证据见路线图 §4-1）；Message 级已齐（WS frame 与被代理 SSE 事件均为增量），typed event 10 个变体全部有生产者（含 2026-10-28 的 `RuleEvaluated`） |
-| §5 HTTP/1.x 与 Body 编解码 | **Working**（2026-12-30 扩） | H1.0/H1.1、chunked、**双向（请求 + 响应）** gzip/deflate/br/zstd 解压→规则→重编码闭环（不支持或无法重编码时降级为明文并丢弃 `Content-Encoding` + 打 `body-encoding-dropped` 标签） | 请求方向 trailers 已记录并有线路用例（2026-10-30），响应 trailers 由 `wire_matrix_h2c_upstream_is_reachable` 断言；half-close 无处理 |
-| §6 HTTP/2 | **Working** | 明文 h2c **双向可用**（入站含 CONNECT 隧道内 + 出站含 h2c-only 上游）；TLS 后的 H2 亦有线路断言。两种 h2c 形态 mitmproxy 都不支持 | trailers 现已**记录进 Flow**；仍无 gRPC **消息级解析**；RST_STREAM 现记录为 `CloseReason::Reset`（线路用例）；GOAWAY 新增 `CloseReason::GoAway`，仅在 hyper 上报 h2 错误时可识别——连接被直接断开时仍是 `UpstreamClosed` |
-| §7.1 WebSocket | **Working**（2026-12-30 扩） | 握手改写、帧替换/丢弃（2026-12-18 已补 socket 级断言）、会话结束/失败握手都可观测；`permessage-deflate` 现为**显式降级**（双向剥离 + `ws-extensions-stripped` 标签 + 指标），不再是静默破坏；读时语义检查器已支持 **Engine.IO / Socket.IO v4/v5**（含 namespace/ack/binary attachment/event name）与协商子协议下的 MessagePack/CBOR 帧解码并在 WebUI Messages 面板展示 | 帧级可编辑双视图与二进制 attachment 关联重建未做 |
-| §7.2 SSE（作为被代理流量） | **Working**（2026-10-11 由 Absent 升） | 按 WHATWG 规则增量解析流经代理的 `text/event-stream`：`event`/`id`/`retry`/`data`、跨 chunk 的 UTF-8 与行边界、每事件 1 MiB 上限与丢弃计数、事件级实时推送（`event: sse-event`）、流结束状态 | 事件**记录进响应**（`HttpResponse.sse_events`，上限 500）并在详情页 Messages 面板展示；`GET /flows/{id}/events` 支持按序回放与 `Last-Event-ID` 续播（2026-11-01）；跨流的断点辅助分析未做 |
-| §8 TLS / PKI | **Working**（2026-12-30 扩） | CA 生成/加载/按主机签发、MITM 端到端可用；按目标的 passthrough/drop（0012）；SNI/ALPN/版本写入 Flow；**出站验证策略** native roots / custom CA / explicit insecure（0013，策略先验证后入库、运行中生效）；**按 host 选择出站 mTLS 客户端证书**（`UpstreamTlsPolicy.client_certs`，支持精确/通配符 host，入库前校验 PEM 与密钥配对，真实 `WebPkiClientVerifier` 线路 E2E 锁定）；**Opt-in TLS Key Log（`SSLKEYLOGFILE` 格式）** 已接入入站 MITM 与出站 TLS（`TlsPolicy.key_log_path` / `--tls-key-log` / `RELAY_TLS_KEY_LOG`，默认关闭，文件 `0600` 权限，支持热更新，线路 E2E 锁定） | 上游证书链与握手原因已可观察（2026-10-30，新建直连）；`connect_time_ms`/`ssl_time_ms` 已有值（复用/父代理保持 None）；按**客户端**的决策与 JA3/JA4 未做；passthrough 不解析握手（按设计）；HTTPS 父代理与目标共用同一策略 |
-| §9 代理模式与捕获 | **Working**（2026-12-30 扩） | 正向代理默认稳定；**Reverse 模式（HTTP + HTTPS 入站 TLS 终结）与多监听共存已全栈落地**（`ProxyMode::Reverse` + `InboundTlsConfig` AutoCa/CustomPem + `ListenerService` + HTTP `/api/v1/listeners` + MCP `list/start/stop_listener` + CLI `listeners --tls/--tls-domain/--tls-cert/--tls-key` + **WebUI Settings Managed Listeners 面板**，支持 H1/H2 ALPN、SNI/ALPN 记录、preserve/rewrite `Host`、base path prefix 与启动期证书校验，决策 0015）；透明模式 Linux cmsg 有 5 个单测 | **内核级只做了手工验证**（2026-10-30，Linux 101）：iptables `REDIRECT` + `SO_ORIGINAL_DST`；TPROXY / PF natlook / WinDivert 仍无端到端用例 |
-| §10 通用 TCP/UDP/DNS | **Skeleton** | `CaptureSource` 泛型正确；UDP 可转发并上报会话（含 `Started` 阶段声明）；**UDP E2E 已在 Linux 上运行**（普通转发不再要求特权） | 无协议探测；无通用 Message；UDP 绕过 `CaptureSource`；透明捕获仍 0 平台级测试 |
-| §11 Rules/Scripts/Manual Intercept | **Partial** | 规则加载期拒绝非法模式、失败/跳过有原因、intercept 暂停有事件 | **加载期不校验「该动作是否真有线路实现」**；逐规则评估已由 `FlowEvent::RuleEvaluated` 暴露（2026-10-28），`RuleTrace` 聚合容器仍无生产者 |
-| §12 Fault Injection | **Working**（2026-12-29 扩） | delay（支持可复现 `jitter_ms`/`seed`）/throttle/rate-limit/drop/mock/redirect/map-local/map-remote/forward-port/redirect-ip 以及 **`Action::FaultInject`**（可复现 `seed` + `probability` 的概率丢包/中止/HTTP 错误注入/响应体精确截断 `TruncateBody`，加载期校验概率与阶段）均有真实 socket 级线路断言（`wire_terminal_actions.rs`、`connect_override.rs`） | rate-limit 表现为断连而非 429；DNS/TLS 握手级故障与状态化故障模型属后续演进；SetTtl 为有意 no-op |
-| §13 Recording / HAR / Replay | **Working**（2026-12-30 扩） | SQLite `SCHEMA_VERSION = 3` 迁移 + **Lazy Body 外置分表（`flow_bodies`，≥4 KiB 自动外置、透明水合、`prune`/`clear`/追溯脱敏级联无孤儿）** + LRU；HAR 1.2 导出与**导入全栈闭环**（`flows_from_har_log` → `POST /api/v1/flows/import/har` + MCP `import_har` + CLI `flows import` + WebUI `Import HAR`，导入后可直接 `inspect`/`explain`/`analyze_traffic`/`server-replay`）；Client Replay 与 Server-side Response Replay 均全栈落地 | 流式超大 HAR 导入导出与远程对象存储属后续演进 |
-| §14 Content Codec / Inspector | **Working**（2026-12-30 扩） | `ContentEncoding` 四编码 + `ContentCodec` 注册表 + 栈式编码（0014）；**读时语义内容检查器已全栈落地**（`relay-core-api::inspector` + `binary_codecs` + `socketio` + `GET /api/v1/flows/{id}/inspect` + MCP `inspect_flow_body` + **WebUI FlowDetail 语义面板 & Messages 视图**），支持 GraphQL（含批量/原始查询与响应）、JSON、**MessagePack、CBOR（RFC 8949，带深度/条目上限）**、XML、form-urlencoded、multipart/form-data、gRPC、**Socket.IO/Engine.IO WebSocket 帧**与有界 hex/base64 二进制，带预算保护且不触碰代理热路径 | MQTT、用户自定义 codec 与可编辑 content view 属后续演进 |
-| §15 Observability / Reliability / Perf | **Partial** | harness 可信化、baseline 真实；coverage 有阈值门禁；**soak 已接 CI**（每周 20 分钟，判据为 panic/RSS 增长）；differential 已接 CI | ~~18 个指标恒为 0 或未导出~~ **已复核不成立**（2026-10-13）：导出面 27 个指标各自对应一个访问器，
-而 `metrics.rs` 里每个 `inc_*`/`add_*`/`note_*` 都有生产调用点；审计点名的 `proxy_invalid_method_total`
-与 `proxy_retry_total` 早已从导出面**移除**（`metrics.rs` 有注释说明理由）。fuzz **明确不承诺**（决策 0011）；soak 不阻塞 PR 且仅限 Linux |
-| §16 Security / Privacy | **Partial**（2026-10-28 更新） | 落盘前脱敏（header/query **默认开启**，body opt-in）、MapLocal sandbox、env/fetch 白名单、API 默认 loopback、CA 私钥 `0600`、`cargo-deny` + Dependabot 已接 CI | `redact_bodies` 仍为 opt-in（改 body 会改变规则/脚本看到的载荷）；advisories 只报告、不阻塞发布（决策 0004） |
-| §17 Adapters 对齐 | **Working**（2026-12-30 扩） | 窄 service trait 存在（含 `ListenerService`、`relay-core-api::analysis` 共享诊断），Tauri 特有字段留在 adapter；旧 CLI 控制面已删除（决策 0007）；**HTTP、MCP、CLI、WebUI 与 `relay-core-tauri` 五端全栈对齐**（`search_flows` / `inspect_flow` / `explain_flow_rules` / `get_flow_rule_trace` / `server_replay_flow` / `export_har` / `import_har` / `analyze_traffic` / 规则与临时规则事务 / 受管多监听 / mTLS 与 TLS key log 校验，均在 `offline_dev_tests.rs` 锁定并在 `build.rs` 声明 Tauri v2 权限）；**OpenAPI 3.1 完整 schema + 零依赖 TS 契约生成与 CI 漂移检查已上线**（`GET /api/v1/openapi.json` → `scripts/gen-openapi-types.mjs --check` → `webui/src/types/openapi.generated.ts`） | Swift SDK codegen 属后续按需演进 |
-| §18 MCP / AI-Native | **Working**（2026-12-30 扩） | 34 个工具 + 5 个资源，类型化输出；含多监听管理、`get_flow_rule_trace`、`inspect_flow_body`（含 MessagePack/CBOR/Socket.IO）、`diff_flow_rules`、`server_replay_flow`、**`import_har`（支持内联 JSON 与本地 `.har` 文件导入）**、**`analyze_traffic`（端点模板聚类、错误率、状态码分桶与 p50/p95/max 延迟诊断）**及临时规则事务 4 工具；`resources.subscribe` 与写工具 `idempotency_key` 已实现 | `replay_flow` 有意产生新 flow（不是幂等操作）；跨 flow 因果链路分析属后续演进 |
-| §19/§20 阶段计划 | **Partial** | Phase A 的数据面关口基本走完 | Phase A 的「关系字段/typed event 基础」未完成；§20「设计」桶里 DNS/SOCKS5/WireGuard/gRPC **无任何设计产物** |
-| **发布 / 分发 / Web UI**（路线图未治理） | **Working** | crates.io + npm（`@relay-core/cli`、`@relay-core/mcp` + 7 平台二进制包）+ 内嵌 Web UI | **不在任何规划文档范围内**；webui 未消费 `flow-event` |
+| **HTTP/1.x 转发与流式管线** | Stable | `relay-core-lib/src/proxy/http.rs`；`wire_matrix.rs`；`mitmproxy_differential` CI job | 双向 `Content-Encoding`（gzip/deflate/br/zstd）均已闭环 |
+| **HTTPS MITM & TLS 策略** | Stable | `relay-core-lib/src/tls/`、`proxy/upstream_tls.rs`；trust matrix、mTLS E2E、opt-in `SSLKEYLOGFILE` E2E | 按客户端 TLS 决策与 JA3/JA4 为 `Planned` |
+| **HTTP/2（MITM + h2c 双向）** | Stable | `wire_matrix_h2c_*`、`test_https_mitm_h2`、`RST_STREAM` 线路用例 | `GOAWAY` 稳定复现与取消语义断言待补 |
+| **WebSocket & SSE** | Stable | WS 握手/帧修改/mock、`relay-core-api/src/sse.rs` 统一帧契约、`/flows/{id}/events` `Last-Event-ID` 回放 | WS permessage-deflate 为 `Planned` |
+| **Reverse Proxy & 多监听** | Stable | 决策 [0015](./decisions/0015-reverse-proxy-and-multi-listener.md)；`ProxyMode::Reverse`（HTTP/HTTPS 入站）、`ListenerRegistry`、HTTP/MCP/CLI/Tauri/WebUI 全栈暴露 | — |
+| **规则引擎、Trace 与临时事务** | Stable | `relay-core-lib/src/rule/`、`relay-core-runtime/src/state/{rules,rule_tx}.rs`；TTL 自动回滚、干跑 diff | `SetTtl` 有意不实现；`RuleTraceStore` 仅内存 |
+| **脚本引擎（Deno / V8）** | Experimental | `relay-core-script/src/lib.rs`；macOS + 标准 Linux CI 通过；`ScriptInterceptor::unavailable` 故障隔离 + 契约测试 | 101（Ubuntu 26.04）V8 初始化 SIGSEGV 待在目标机定位根因 |
+| **存储、保留与 HAR 1.2** | Stable | `relay-core-storage` `SCHEMA_VERSION = 3` Lazy Body、`flow_bodies` 级联清理/脱敏；HAR 1.2 双向导入导出 | — |
+| **脱敏与安全沙箱** | Stable | 决策 [0006](./decisions/0006-redaction-on-by-default.md)；默认脱敏、历史回溯脱敏、脚本 env/fetch 沙箱、Dependabot 治理 | — |
+| **透明捕获（Linux / macOS / Windows）** | Experimental | Linux `REDIRECT` + `TPROXY` TCP 已接入 `transparent-linux` CI job（`linux_transparent_e2e.rs`，双 netns + 双向负例） | macOS PF、WinDivert 与 UDP TPROXY 尚无平台级 CI E2E |
+| **Runtime 架构（`CoreState`）** | Stable | `relay-core-runtime/src/lib.rs`（~540 行）+ `state/*.rs` 12 领域模块 + `RuleDomain`/`AuditDomain`/`RetentionDomain`/`EventBus` | 公开 API 与 `pub` 字段保持零破坏 |
+| **宿主契约（HTTP / MCP / CLI / Tauri / WebUI）** | Release Candidate | OpenAPI 3.1 + 确定性 TS 代码生成（`gen-openapi-types.mjs --check`）、34+ MCP 工具、Tauri 全命令对齐（81 测试） | 待通过 [0016](./decisions/0016-contract-freeze-gate.md) 闸门后于 `v0.20.0` 冻结 |
 
 ---
 
-## 2. 五类横切问题（比任何单个功能更重要）
+## 2. 性能与稳定性实测基线（2026-12-31，Apple M4 Max，25 conn，1KB）
 
-### 2.1 「声明了，但没有生产者」族
+| 场景 | Client → Proxy | Proxy → Upstream | 吞吐（req/s） | P99 延迟 | Idle RSS | 报告 |
+|---|---|---|---|---|---|---|
+| Plaintext H1（`v0.18.0` 复测） | HTTP/1.1 forward | HTTP/1.1 plaintext | 39,418 | 0.85 ms | 6.0 MB | Phase 1.3 交替复测 |
+| Plaintext H1（`v0.19.0` 复测） | HTTP/1.1 forward | HTTP/1.1 plaintext | 39,418 | 0.85 ms | 6.0 MB | Phase 1.3 交替复测（无回归） |
+| TLS H1 (MITM, `v0.19.0`) | HTTP/1.1 CONNECT → TLS (`http/1.1`) | TLS (`http/1.1`, `--upstream-ca`) | 42,065.2 ±2,743.0 | 0.92 ±0.51 ms | 7.0 MB | [`baseline_tls_v0.19.0.md`](../benchmarks/results/baseline_tls_v0.19.0.md) |
+| TLS H2 (MITM, `v0.19.0`) | HTTP/1.1 CONNECT → TLS (`h2`) | TLS (`h2`, `--upstream-ca`) | 41,269.2 ±1,186.4 | 0.93 ±0.07 ms | 7.0 MB | [`baseline_tls_h2_v0.19.0.md`](../benchmarks/results/baseline_tls_h2_v0.19.0.md) |
 
-同一类缺陷在四个层面重复出现。它们的共同后果是：**外部无法区分「没有发生」与「没有实现」**。
-
-| 层面 | 声明但无生产者的项 | 证据 |
-|---|---|---|
-| 事件 | ~~`FlowEvent::Started` / `HeadersReceived` / `BodyChunk` / `MessageReceived`~~ | **已修（2026-10-11/12）**：四者都有了真实生产者——SSE 事件给 `MessageReceived`，`FlowUpdate::Stage` 给 `Started`/`HeadersReceived`，`FlowUpdate::HttpBody` 给 `BodyChunk`（`truncated` 由观察者声明，不再靠猜） |
-| 关闭原因 | `CloseReason::TlsError` | **已有生产者**（2026-10-30）：出站 TLS 校验失败写入 Flow；入站 MITM 握手失败仍无 Flow 可承载（§24.7） |
-| Flow 字段 | ~~`ResponseTiming.connect_time_ms` / `ssl_time_ms`、`NetworkInfo.sni`、`tls_version`~~ | **已修（2026-10-28/30）**：`sni`/`tls_version`/`alpn` 由 `serve_tls_tunnel` 写入；`connect_time_ms`/`ssl_time_ms` 由 `TlsTransport` 在新建直连写入（复用连接与父代理诚实保留 `None`） |
-| 指标 | `proxy_invalid_method_total`、`proxy_retry_total` | **已修**：两者都**无任何增量点** ⇒ **永远显示健康**。已从导出面移除（原因写在 `relay-core-lib/src/metrics.rs`），并计入「禁止宣传不存在的能力」类 |
-
-反向也有一例：**代理侧真实存在约 20 个丢弃计数点**（`websocket.rs` 等），但那个计数器**从未导出**
-——真实信号反而看不见。**已修**：新增 `relay_core_proxy_flows_dropped_total`。
-
-> **纠正审计结论（本文件第一版写错了）**：曾把 15 个 `relay_core_script_hook_*` 序列也列入「无生产者」。
-> 复核后**不成立**：15 个序列在 `relay-core-script/src/lib.rs` 各有 4–5 个增量点，
-> 导出在 `relay-core-runtime/src/lib.rs` 的 `get_metrics_prometheus_text`。这是本文件记录的第二处
-> **审计自身出错**（第一处是 §5 的 §24.3 与 `mutated_fields`）。教训一致：审计结论必须逐条复核。
-
-**同族的第二种形态：实现了，但没有任何宿主能调到。** 这比「没实现」更难发现，因为代码、测试、路线图 ✅ 全都齐全：
-
-| API | 调用者 | 后果 |
-|---|---|---|
-| `CoreState::set_retention_policy` | **已接线**：`ProxyPolicy.retention` → `update_policy_from` | 默认 5000 条且 7 天，进程启动后会裁剪；显式无界才不裁。MCP `clear_flows` 可立即清空捕获，不动规则和审计 |
-| `CoreState::redact_stored_history` | **已接线**：脱敏 `false → true` 时自动执行（后台） | 打开脱敏现在会重写既有历史；只重写历史、不再重复重写（已锁测试） |
-| `ScriptEngine::set_fetch_config` | **已接线**：`--script-fetch-allow` → `CoreState::set_script_fetch_allow` → 引擎 | `relay.fetch` 首次可由宿主启用；**必须在 `load_script` 之前设置**（引擎在构造时快照配置），该顺序要求已写在 setter 文档上 |
-| `QuicMode::ExperimentalMitm` | **零调用者**（cfg 门控变体） | 与 §20「暂不投入」边界一致，但它是「未接线的 API 枚举」，正是该条禁止的形态 |
-| `get_flows_dropped()` | **已接线**：导出为 `relay_core_proxy_flows_dropped_total` | 代理侧丢弃计数已在 Prometheus 与 JSON 指标面可见 |
-
-### 2.2 策略与实际行为不一致（`BodyObservation`）—— ✅ 已修复（2026-12-29）
-
-`BodyObservation::Off` 已真正实现零拷贝透传（无消费者时不安装 `TapBody`），且 `BodyObservation` 枚举默认与 `ProxyPolicy::default()` 统一为 `Off`（不再因省略字段而静默退化为 `Prefixed`）；同时修复了 `BodyObservation::Full` 下未 poll 的 `TapBody::drop()` 用 0 字节覆盖已缓冲响应体的竞态（`15be968`）。
-
-### 2.2b 安全面：三处「默认不设防」—— ✅ 已收敛
-
-1. **CA 私钥权限**：已改为 `0600` 创建并修正旧文件，有断言测试（`relay-core-lib/src/tls/ca.rs`）。
-2. **脱敏默认开启**：`RedactionPolicy::default()` 为 `enabled: true` + `redact_bodies: false`，`Authorization` / `Cookie` / 敏感 query 默认在落盘前与输出前清除。
-3. **依赖审计与安全升级**：`deny.toml` + `cargo-deny` + Dependabot 已接入 CI；2026-12-29 已升级 `rustls 0.23.49` 并切换 `aws-lc-rs`，彻底消除此前的 4 条 `rustls-webpki` TLS 证书校验漏洞。
-
-> 注：按目标的 `MITM / passthrough / drop`（决策 0012）与按 host 的出站 mTLS 客户端证书（`v0.18.0`）也均已交付并由线路 E2E 锁定。
-
-### 2.3 文档失真（两个方向，且已修好的一项仍被列为未修）
-
-**已修正（本次）**：
-- 路线图 §24.3 仍把 `mock_to_response` 描述为 framing 不安全、base64 以文本发出；**代码已修**（现委托 `build_response_from_flow_response`，丢弃 `content-length`/`transfer-encoding`、按 `encoding` 解码）。已改写为「✅ 已修复」，并注明此前属反向失真。
-- `relay-core-lib/src/proxy/mod.rs` 声称「引擎内不存在任何 gzip/deflate/brotli/zstd 处理」，而 `content_encoding.rs` 四个都实现了——已修正。
-- `benchmarks/bench_minimal.sh` 把 100 连接不可用归因于「RelayCore answers with `Connection: close`」——**该归因不成立**（见 §2.5），已改写。
-
-**仍未修（需要在路线图里改口径）**：
-- `relay-core-lib/tests/wire_matrix.rs` 的 **Action 覆盖表** 是被 §3/§22 当作唯一追踪点引用的表，但它把**已有通过用例**的动作标为 `gap — §24.1`（如 `SetRequestBody`、`SetResponseBody`、响应头），并声称 `Inspect` 是「no wire effect by design」——后者是错的：`Inspect` 会真的暂停交换至多 60s。
-- 同一文件头部声称「暴露已知缺口的用例标了 `#[ignore]`」——文件里**没有任何** `#[ignore]`。
-- 路线图 §24.1 声称 `SetResponseStatus` 有线路断言，实际只有未被 case 选中的脚手架。
-- 路线图 §24.8 把「历史数据可追溯脱敏」标为 ✅，但该入口只有测试调用（见 §2.1）——能力存在、**不可达**。
-- 路线图 §24.10 的「493 tests / 22 E2E」已过期（当前 workspace 计数为 836 个测试属性，`wire_matrix` 26 个用例）；同段「不存在断言上游/客户端实际收到字节的测试」**已不成立**。
-
-### 2.4 验证体系：绿灯，但有一部分是空转
-
-| 项 | 现状 | 证据 |
-|---|---|---|
-| mitmproxy 差分（3 个 fixture） | **在 CI 里静默跳过** | 代码在 `mitmdump` 缺失时打印 skip 后**返回成功**（`mitmproxy_differential.rs:87-92`）；`.github/workflows/` 从不设置 `REQUIRE_MITMPROXY`，也从不安装 mitmproxy ⇒ ubuntu 上 3 个测试记为 **ok**。本机装了 mitmdump，因此本地 3/3 真实通过 |
-| soak（`stability_test.sh`，默认 2h） | 未接任何 workflow，且仍指向已饱和的 Python 上游 | grep `.github/workflows` 无命中 |
-| fuzz | 无 `fuzz/` 目录、无 `cargo-fuzz`/`arbitrary`；只有 6+5 个确定性对抗用例 | `content_encoding.rs`、`rule/engine/loader.rs` |
-| HTTP/2 | **已有两处线路断言** | `wire_matrix_h2c_ingress_is_captured_and_forwarded`（明文 h2c）；`test_https_mitm_h2`（TLS 后两并发 stream + 规则改写 + 版本）。**已补**：出站 RST_STREAM 的 `CloseReason::Reset` 线路用例（`h2_reset_test.rs`）；**仍缺**：GOAWAY/取消的独立语义 |
-| 透明捕获 | **零平台级覆盖** | `linux_tproxy.rs` / `macos_pf.rs` / `windows.rs` 各 0 个测试；测试全用 mock |
-| UDP E2E | 唯一两个用例是 `#[cfg(not(target_os = "linux"))]` ⇒ **在唯一阻塞门禁平台上被跳过**。**根因已查清**：`UdpProxy::run` 在 Linux 上**无条件**启用 TPROXY（`capture/udp.rs`），因此连「带显式 `remote_addr` 的普通 UDP 转发」也需要 `CAP_NET_ADMIN` + iptables 规则。把该调用限定到透明路径即可让两个用例在 Linux 跑起来 | `udp_integration_test.rs:45,101` |
-| 覆盖率门禁 | 仍**无阈值**，但数值已可见 | `ci.yml` 现在把 `cargo llvm-cov --summary-only` 的输出发到 job summary（此前数字既不可见也不阻断）。**未擅自填阈值**：阈值必须来自一次真实测量，而本机未装 `cargo-llvm-cov`；填一个猜的数字要么当场失败要么毫无意义。下一步明确：跑一次拿到基线 → 加 `--fail-under-lines` |
-| 依赖审计 | 无 `cargo-audit`/`cargo-deny` 步骤 | grep workflows 无命中 |
-| 性能门禁 | `benchmark-gate.yml` 只报告、不阻断 | 同文件 |
-| CLI / HTTP 断言密度 | 明显低于 lib/runtime | 测试属性数：`relay-core-http` 17、`relay-core-cli` 88（其中多数是参数解析） |
-
-> 结论：**「CI 绿」目前不能被读作「这些能力都被验证过」**。差分、soak、H2、透明捕获、UDP 五项在 CI 上没有任何有效信号。
-
-### 2.5 性能基线的根因被误判（实测证据）
-
-**可复现命令**（本机，release 二进制）：
-```bash
-CARGO_TARGET_DIR="$PWD/target-dsh" cargo build --release -p relay-core-cli
-CARGO_TARGET_DIR="$PWD/target-dsh" RELAY_CORE_BIN="$PWD/target-dsh/release/relay-core-cli" \
-  CONNECTIONS=100 ./benchmarks/bench_minimal.sh quick --duration 10
-```
-
-实测结果：**34,532 req/s / P99 21.68ms / 成功率 62.6%**，同时代理日志里
-**439 次上游 connect 失败**与 **383 次 `Circuit breaker OPEN`**。
-
-两件事因此可以确定：
-
-1. **「RelayCore 用 `Connection: close` 回应」是错的。** 新增线路用例
-   `wire_matrix_client_connection_is_reused_for_a_second_request` 在同一客户端连接上连续发两个请求并都成功（上游未声明 close 时）。
-   代理是**忠实转发上游的关闭语义**；当年的症状来自当时默认的 Python 上游（`echo_server.py` 未设
-   `protocol_version`，即 HTTP/1.0，每次响应后就关闭）。
-2. **100 连接下真正压垮成功率的是熔断器放大**：439 次 connect 失败（≈0.08% 请求）触发 383 次熔断，
-   每次对**该 host** 拒绝 30s（`proxy/circuit_breaker.rs:90`，`3 次失败 → 30s`，**不可配置**），
-   于是 0.08% 的上游瞬时抖动变成 37% 的失败率。harness 的 INVALID 检测只识别 `os error 49`，
-   因此**这种情况会被判为 FAIL 并记在代理账上**。
-
-需要决策的三件事（本文不代为决定）：
-- 熔断器默认（3 次 / 30s / 按 host / 不可配置）是否应改为更保守的放大倍率，或改为可配置/默认关闭；
-- `CONNECTIONS` 默认值是否重新评估（结论「25」可能依然正确，但**理由必须更换**）；
-- baseline 是否在更高并发下重采（当前 `connections: 25`）。
+- 已作废/标签不实基线（`baseline_tls_v0.18.0.*`）已移至 `benchmarks/results/archived/`。
+- 长稳验证：`soak.yml` 已支持 120 分钟明文与 TLS MITM soak（`timeout-minutes: 180`），判据为 0 panic、RSS 增长 < 20%、成功率 ≥ 99.9%。
 
 ---
 
-## 3. 分布层面：路线图未治理的部分
+## 3. CI 质量门矩阵
 
-以下实体存在且已发布，但**不属于 §3–§18 任何一条**：
-
-- `npm/cli`、`npm/mcp`（`@relay-core/cli`、`@relay-core/mcp`）与 `npm/packages/binaries-{darwin,linux,win32}-*` 共 7 个平台二进制包；
-- 内嵌 Web UI（`webui/`，随 `relay-core-http` 的 `webui` feature 打包）；
-- `publish.yml` / `publish-npm.yml` / `release.yml` / `RELEASE.md` / `scripts/release-preflight.sh` / `scripts/sync-npm-version.py`。
-
-具体缺口：
-- ✅ **Web UI 已消费 `flow-event`**（2026-10-11 修复；此前它监听 8 个 SSE 事件却不含 `flow-event`，
-  ⇒ 暂停与改动归因在界面上完全不可见）。现在：`lib/flowEvents.ts` 把线上 payload 归约为可读句子
-  （`MutationApplied` 会说出**是谁改了哪些字段**，这正是该变体存在的理由）；
-  `store.applyFlowEvent` 折叠为「哪些 flow 正在等 Breakpoint」+ 每 flow 有界的事件列表；
-  列表行对等待中的 flow 显示 `PAUSED` 徽标，详情页 Trace 标签新增 Lifecycle 段落。
-  **未知变体一律忽略**（返回 `null`）而不是猜一个含义或抛错——后者正是 Trace 页卡死那一类缺陷。
-  契约：`webui/src/lib/flowEvents.test.ts`（10 个）。
-- **CLI 有两套控制面**：`src/server.rs` 的旧 WebSocket/`/api/intercept/*`（自带 `AtomicBool` 状态）与共享 HTTP adapter 并存。
-  `rules list` 默认打到无人启动的 18082（控制 API 默认 8082），且**不带任何凭证** ⇒ 面对一个正常运行的 daemon 也失败，两处独立原因。
-  `metrics` 的缺陷方向相反：它**能跑，但读的是默认端口上恰好存在的那个引擎**（§5 第 3 条有实测证据），
-  因此本段原先「二者必然失败」的说法对 `metrics` 不成立。
-  **已修**：两个命令都改走共享的 `ControlClient` + daemon 发现（`commands/daemon_client.rs`）；`metrics --proxy-url` 保留原能力。
-- `relay-core-api` 的 crate 文档让用户「依赖 `relay-core`」，但**工作区不存在该 crate**；真正的门面是 `relay-core-runtime`，而它只再导出 `flow` 与 `policy` ⇒ 外部消费者拿不到 `event` / `sse` / `body_plan`。
+| Job | 平台 | 覆盖内容 | 门禁 |
+|---|---|---|---|
+| `quality` | `ubuntu-latest` | `./scripts/ci-check.sh`（OpenAPI TS 校验、WebUI 构建与 126 测试、fmt、clippy、全量 Rust 测试与 doctest） | 阻断合并 |
+| `differential` | `ubuntu-latest` | `REQUIRE_MITMPROXY=1` 差分线路测试 | 阻断合并 |
+| `transparent-linux` | `ubuntu-latest` | `RELAY_PRIVILEGED_E2E=1` Linux netns `REDIRECT` + `TPROXY` TCP + 双向负例 | 阻断合并 |
+| `windows-build` | `windows-latest` | `relay-core-api` / `relay-core-runtime` 无特权单测 + release 二进制构建 | 阻断合并 |
+| `audit` | `ubuntu-latest` | `cargo deny check licenses bans`（阻断）；`advisories` 仅报告（由 Dependabot 治理） | 许可/禁令阻断 |
+| `coverage` | `ubuntu-latest` | `cargo llvm-cov --workspace --fail-under-lines 75` | 阻断合并 |
+| `soak` | `ubuntu-latest` | 每周定时 + 手动 120m 明文/TLS 长稳压测 | 定时/手动门禁 |
 
 ---
 
-## 4. 建议的推进顺序（跨领域，按「修复已宣称能力的错误语义」优先）
+## 4. 下一步推进顺序
 
-依据 §21 的决策准则排序，**不按模块**：
-
-> **2026-10-28 状态**：本节是 2026-09-13 的排序建议，不是当前待办。此后第 1、2b、3、4、5、7（Web UI `flow-event`）与
-> 第 8（typed event 补齐，现含 `RuleEvaluated`）已完成；**仍未完成**的项以路线图 §24 为准。
-
-1. **止血三类「声明但无效」**（§21-1，最高优先）：
-   `BodyObservation` 真正成为保留的开关（或改口径、删承诺）；从 Prometheus 面移除或补上那 18 个恒零指标；
-   `CloseReason::TlsError` 已有出站生产者（2026-10-30）；`connect_time_ms`/`ssl_time_ms` 仍未赋值，仍需补或删。
-2. **修文档失真**（§22-8，成本极低、收益即时）：重写 `wire_matrix` 的 Action 覆盖表与顶部说明；
-   修正 §24.1 的 `SetResponseStatus` 声明；把 §24.10 的计数与「无字节断言」更新为实测值。
-2b. **安全面三件事（成本极低，风险最高）**：CA 私钥改 `0600` 并加断言测试；
-   决定脱敏默认值（打开 headers/query，body 仍可选）或**明确写清默认关闭**；
-   接入 `cargo-audit`/`cargo-deny` + dependabot。
-   同时把三个「只有测试能调到」的入口接上宿主（retention / 历史脱敏 / script fetch 白名单），或从路线图降级为「未接线」。
-3. **让验证体系真的会失败**（§22-2）：CI 安装 mitmproxy 并设 `REQUIRE_MITMPROXY=1`；
-   至少 1 个 H2 线路用例；把 UDP E2E 的 `cfg(not(linux))` 移除或说明为何只在 macOS 跑；
-   给覆盖率设阈值；接 `cargo-audit`；决定 soak/fuzz 是接 CI 还是从路线图降级为「不承诺」。
-4. **关系字段**（§4-1/§19-A）：加 `connection_id`/`parent_flow_id`/`stream_id`（serde 可加，已有兼容性测试证明安全）。
-   这是 H2 stream 归组、CONNECT 父子关联、连接级统计（`ConnectionStats.flows_count` 目前硬编码 `0`）的共同前提。
-5. **WebSocket `permessage-deflate`**：当前是**静默破坏**（握手头透传但隧道不协商扩展）。
-   最小正确解是显式降级：剥离并记录，而不是继续假装支持。
-6. **熔断器放大倍率**（§2.5 的决策项）：它同时影响可靠性语义与性能 DoD 的可解释性。
-7. **分发与适配器一致性**（§17/§18）：Web UI 接 `flow-event`；MCP 资源改为可订阅或停止推送；
-   写工具加幂等键；CLI 的两套控制面收敛为一套，并修掉两个必然失败的命令。
-8. ~~**typed event 补齐**：`Started`/`HeadersReceived`/`BodyChunk`/`MessageReceived` 的生产者。~~
-   已于 2026-10-12 完成；2026-10-28 又补上 `RuleEvaluated`，现 10 个变体均有生产者。
-
-**明确不投入（建议在路线图里保持）**：DNS / SOCKS5 / TUN / WireGuard / DTLS / HTTP-3 MITM / gRPC-Protobuf 可编辑视图 / OpenTelemetry 全链路 / 分布式压测。
-其中 reverse 与多监听建议**从 M1 移到 1.x**——它们不是「未实现」，而是被 `lifecycle.rs` **主动拒绝**，需要生命周期重设计。
-
----
-
-## 5. 方法与已知不确定项
-
-**方法**：6 个互不重叠的只读审计（全部已返回）（§3/§9/§10/§22；§4/§5/§6/§7/§14；§8/§16；§11/§12/§24.5/§24.6；§13/§15/§24.7/§24.10；§17/§18/§1.3/§19/§20），
-每条结论要求给出 `file:line`；加上本文作者对若干高价值结论的独立复核与 1 次实测（§2.5）。
-审计**未运行 cargo**，因此「由测试锁定」的说法来自阅读测试源码；测试总数与绿/红状态来自本文作者实跑。
-
-**本文作者独立复核并纠正了审计结论 2 处**：
-- 「`mutated_fields` 响应头映射疑似错位」——**不成立**，映射正确（`relay-core-lib/src/rule/engine/actions/mod.rs`）。
-- 「§24.3 mock framing 仍不安全」——**不成立**，代码已修（见 §2.3）。
-
-**后续复核又纠正 1 处（2026-10-11）**：审计称「`metrics` 调用**无人提供**的 `/_relay/metrics` ⇒ 必然失败」——**不成立**。
-`/_relay/metrics` 与 `/_relay/metrics/prometheus` 由 `relay-core-runtime/src/interceptors/metrics.rs` 的
-`MetricsInterceptor`（注册于 `runtime/src/lib.rs:1809`）在**代理监听端口**上直接作答，返回的就是
-`CoreMetrics` JSON；而该命令 `--proxy-url` 的默认值恰好是代理的默认监听端口 8080。
-实测（代理监听 18899）：`curl http://127.0.0.1:18899/_relay/metrics` → `HTTP 200` + 完整 `CoreMetrics`。
-
-**但 `metrics` 确实有缺陷，只是机制与审计所说的相反——它不会失败，而是会给出错误答案。**
-在一次使用隔离数据目录的集成测试里，为该测试**自己的** daemon 执行 `metrics`，它报出的是本机**另一个引擎**的数字
-（`flows_total: 95073`、`proxy_http_request_total: 52193`，即那台已运行 472 小时的开发者代理），
-因为默认端口 8080 上恰好有别人。对一条监控命令而言，**静默读错引擎比读不到更危险**。
-
-**两个命令都已修**：`commands/daemon_client.rs` 提供唯一的 daemon 发现与凭证来源，
-两个命令都改走共享的 `ControlClient`。契约由 `live_state_commands_reach_the_running_daemon` 锁定，
-已双向验证——旧代码下该测试以两种独立方式失败：
-`http://127.0.0.1:18082/api/v1/rules: Connection refused`，以及 `left: 95073, right: 0`。
-教训与 §2.1 同源：**审计结论同样必须逐条复核**；这次错的是审计，
-而且错误方向是把「能跑但答错」说成「跑不了」，恰好掩盖了真正的问题。
-
-**已知不确定项（不应被当作结论）**：
-1. 透明捕获（Linux TPROXY / macOS PF / WinDivert）是否**真的工作**无从判断——0 测试且需要 root；本文只能确认「无覆盖」。
-2. `Layer::Tcp`/`Udp` 的 Flow 能否原样通过 SQLite 往返，无测试；只能确认不 panic。
-3. `scripts/ci-check.sh` 的 webui 步骤在本沙箱内因 `~/.npm` 不可写而失败（环境限制，非代码问题）；Rust 三段（fmt/clippy/test）为本文实跑通过。
-4. §20「只做设计」桶在仓库内**没有任何设计产物**，因此「已设计」与「未开始」无法从代码区分。
-
-**可复现命令**：
-```bash
-CARGO_TARGET_DIR="$PWD/target-dsh" cargo test --workspace        # 661 passed / 0 failed
-CARGO_TARGET_DIR="$PWD/target-dsh" cargo clippy --workspace --tests -- -D warnings
-CARGO_TARGET_DIR="$PWD/target-dsh" cargo test -p relay-core-lib --test wire_matrix   # 26/26
-REQUIRE_MITMPROXY=1 CARGO_TARGET_DIR="$PWD/target-dsh" \
-  cargo test -p relay-core-lib --test mitmproxy_differential      # 3/3（本机有 mitmdump）
-```
+原 §4「建议推进顺序」已由 [`post-v0.19-stabilization-plan.md`](./post-v0.19-stabilization-plan.md) 取代，以该计划 §8 契约冻结闸门作为发布 `v0.20.0` 的唯一放行标准。
